@@ -1369,8 +1369,14 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     return Row(
       children: [
         Expanded(
-          child: Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey)),
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: Colors.grey),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
+        const SizedBox(width: 6),
         InkWell(
           onTap: () => _openModelManagement(type),
           child: Text(
@@ -1438,9 +1444,8 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
         _sharedLlm?.release();
         _sharedLlm = null;
       },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
         decoration: BoxDecoration(
           color: selected ? const Color(0xFF1E3C72) : Colors.grey.shade50,
           borderRadius: BorderRadius.circular(10),
@@ -1451,12 +1456,17 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
           children: [
             Icon(icon, size: 14, color: selected ? Colors.white : Colors.grey.shade600),
             const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.bold,
-                color: selected ? Colors.white : Colors.grey.shade700,
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                    color: selected ? Colors.white : Colors.grey.shade700,
+                  ),
+                ),
               ),
             ),
           ],
@@ -1614,26 +1624,31 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
           Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                aRecording
-                    ? 'A 收音中'
-                    : bRecording
-                        ? 'B 收音中'
-                        : aPlaying
-                            ? 'A 播放中'
-                            : bPlaying
-                                ? 'B 播放中'
-                                : '点一侧开始 · 可切换',
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: (aRecording || bRecording || aPlaying || bPlaying)
-                      ? FontWeight.bold
-                      : FontWeight.normal,
-                  color: (aRecording || bRecording)
-                      ? Colors.redAccent
-                      : (aPlaying || bPlaying)
-                          ? const Color(0xFF1E3C72)
-                          : Colors.grey.shade600,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  aRecording
+                      ? 'A 收音中'
+                      : bRecording
+                          ? 'B 收音中'
+                          : aPlaying
+                              ? 'A 播放中'
+                              : bPlaying
+                                  ? 'B 播放中'
+                                  : '点一侧开始 · 可切换',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: (aRecording || bRecording || aPlaying || bPlaying)
+                        ? FontWeight.bold
+                        : FontWeight.normal,
+                    color: (aRecording || bRecording)
+                        ? Colors.redAccent
+                        : (aPlaying || bPlaying)
+                            ? const Color(0xFF1E3C72)
+                            : Colors.grey.shade600,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               const SizedBox(height: 8),

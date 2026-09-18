@@ -28,6 +28,9 @@ class _AsrScreenState extends State<AsrScreen> {
   List<String> _sentences = [];
   String _currentResult = "";
   int _sentenceIndex = 0;
+  String _confirmedText = "";
+  String _interimText = "";
+  bool _isRollback = false;
 
   // Local model configurations
   List<ModelInfo> _allModels = [];
@@ -155,12 +158,20 @@ class _AsrScreenState extends State<AsrScreen> {
         }
       }
 
+      _confirmedText = r.confirmed;
+      _interimText = r.interim;
+      _isRollback = r.isRollback;
+
       if (r.speaking) {
-        _currentResult = r.partial.isEmpty
-            ? "Speaking..."
-            : AsrService.formatTextWithCasing(r.partial, _selectedModel?.casing ?? 'mixed');
+        final displayPartial = (_confirmedText.isNotEmpty || _interimText.isNotEmpty)
+            ? ''
+            : (r.partial.isEmpty ? "Speaking..." : r.partial);
+        _currentResult = AsrService.formatTextWithCasing(displayPartial, _selectedModel?.casing ?? 'mixed');
       } else {
         _currentResult = "";
+        _confirmedText = "";
+        _interimText = "";
+        _isRollback = false;
       }
       _updateTranscript();
     });
@@ -186,6 +197,9 @@ class _AsrScreenState extends State<AsrScreen> {
     setState(() {
       _sentences = [];
       _currentResult = "";
+      _confirmedText = "";
+      _interimText = "";
+      _isRollback = false;
       _sentenceIndex = 0;
       _updateTranscript();
     });
@@ -329,12 +343,16 @@ class _AsrScreenState extends State<AsrScreen> {
                                 Expanded(
                                   child: Row(
                                     children: [
-                                      const Text(
-                                        'ASR Model Setup',
-                                        style: TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.bold,
-                                          color: Color(0xFF2D3748),
+                                      const Flexible(
+                                        child: Text(
+                                          'ASR Model Setup',
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.bold,
+                                            color: Color(0xFF2D3748),
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                         ),
                                       ),
                                       const SizedBox(width: 6),
@@ -531,14 +549,77 @@ class _AsrScreenState extends State<AsrScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Text(
-                            'Recognized Transcript',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF2D3748),
-                            ),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text(
+                                'Recognized Transcript',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF2D3748),
+                                ),
+                              ),
+                              if (_isRollback)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.purple.shade50,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.purple.shade200),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.history_rounded, size: 13, color: Colors.purple.shade700),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'KV Rollback Refined',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.purple.shade700,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                            ],
                           ),
+                          if ((_confirmedText.isNotEmpty || _interimText.isNotEmpty) && _recordState != RecordState.stop) ...[
+                            const SizedBox(height: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFF7FAFC),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(color: const Color(0xFFE2E8F0)),
+                              ),
+                              child: RichText(
+                                text: TextSpan(
+                                  children: [
+                                    TextSpan(
+                                      text: _confirmedText,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        color: Color(0xFF2B6CB0),
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    TextSpan(
+                                      text: _interimText,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        color: Colors.amber.shade800,
+                                        fontStyle: FontStyle.italic,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(height: 12),
                           if (_asr.isInitialized) ...[
                             TextField(
@@ -618,6 +699,8 @@ class _AsrScreenState extends State<AsrScreen> {
           Text(
             isRecording ? 'Listening and Transcribing...' : 'Ready to Record',
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF2D3748)),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 12),
           Row(

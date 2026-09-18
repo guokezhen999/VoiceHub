@@ -86,6 +86,18 @@ class _MyAppState extends State<MyApp> {
         primarySwatch: Colors.blue,
         useMaterial3: true,
       ),
+      builder: (context, child) {
+        final mediaQuery = MediaQuery.of(context);
+        return MediaQuery(
+          data: mediaQuery.copyWith(
+            textScaler: mediaQuery.textScaler.clamp(
+              minScaleFactor: 0.85,
+              maxScaleFactor: 1.15,
+            ),
+          ),
+          child: child!,
+        );
+      },
       home: const MyHomePage(title: 'Voice Hub'),
     );
   }
@@ -601,11 +613,14 @@ void showSettingsBottomSheet(BuildContext context) {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'General Settings (通用设置)',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                    const Expanded(
+                      child: Text(
+                        'General Settings (通用设置)',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     IconButton(
                       icon: const Icon(Icons.close_rounded),
@@ -781,19 +796,18 @@ class _LanguageSettingsSheetState extends State<_LanguageSettingsSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
-                      onPressed: widget.onBack,
-                    ),
-                    const Text(
-                      'Language Settings (语言设置)',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
-                    ),
-                  ],
+                IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
+                  onPressed: widget.onBack,
+                ),
+                const Expanded(
+                  child: Text(
+                    'Language Settings (语言设置)',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 IconButton(
                   icon: const Icon(Icons.close_rounded),
@@ -965,22 +979,21 @@ void showAdvancedSettingsBottomSheet(BuildContext context) {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
-                          onPressed: () {
-                            Navigator.pop(context);
-                            showSettingsBottomSheet(context);
-                          },
-                        ),
-                        const Text(
-                          'Advanced Settings (高级设置)',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
-                        ),
-                      ],
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        showSettingsBottomSheet(context);
+                      },
+                    ),
+                    const Expanded(
+                      child: Text(
+                        'Advanced Settings (高级设置)',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     IconButton(
                       icon: const Icon(Icons.close_rounded),
@@ -1131,22 +1144,21 @@ void showVadSettingsBottomSheet(BuildContext context) {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Row(
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
-                          onPressed: () {
-                            Navigator.pop(context);
-                            showSettingsBottomSheet(context);
-                          },
-                        ),
-                        const Text(
-                          'VAD Settings (VAD 设置)',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
-                        ),
-                      ],
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        showSettingsBottomSheet(context);
+                      },
+                    ),
+                    const Expanded(
+                      child: Text(
+                        'VAD Settings (VAD 设置)',
+                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
                     IconButton(
                       icon: const Icon(Icons.close_rounded),
@@ -1386,6 +1398,8 @@ class _GridMenuCardState extends State<GridMenuCard> {
                                 fontWeight: FontWeight.bold,
                                 color: Colors.white,
                               ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                             const SizedBox(height: 2),
                             Text(
@@ -1468,7 +1482,14 @@ class _CacheSettingsSheetState extends State<_CacheSettingsSheet> {
           children: const [
             Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 24),
             SizedBox(width: 8),
-            Text('Confirm Clear History', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text(
+                'Confirm Clear History',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
         ),
         content: Text(
@@ -1923,7 +1944,14 @@ class _ModeDetailSheetState extends State<_ModeDetailSheet> {
           children: const [
             Icon(Icons.warning_amber_rounded, color: Colors.orange, size: 24),
             SizedBox(width: 8),
-            Text('Confirm Delete', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+            Expanded(
+              child: Text(
+                'Confirm Delete',
+                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
           ],
         ),
         content: Text(
@@ -2249,19 +2277,18 @@ class _AboutSettingsSheet extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    IconButton(
-                      icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
-                      onPressed: onBack,
-                    ),
-                    const Text(
-                      'About VoiceHub (关于应用)',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
-                    ),
-                  ],
+                IconButton(
+                  icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
+                  onPressed: onBack,
+                ),
+                const Expanded(
+                  child: Text(
+                    'About VoiceHub (关于应用)',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
                 IconButton(
                   icon: const Icon(Icons.close_rounded),

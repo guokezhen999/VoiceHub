@@ -4678,6 +4678,89 @@ SHERPA_ONNX_API const char *SherpaOfflineDiacritizationAddDiacritics(
  */
 SHERPA_ONNX_API void SherpaOfflineDiacritizationFreeText(const char *text);
 
+
+// ============================================================
+// For Online Qwen3-ASR (Incremental KV Prefill & Rollback)
+// ============================================================
+
+typedef struct SherpaOnnxOnlineQwen3AsrModelConfig {
+  const char *conv_frontend;
+  const char *encoder;
+  const char *decoder;
+  const char *tokenizer;
+  const char *hotwords;
+  int32_t chunk_size_ms;
+  int32_t max_total_len;
+  int32_t max_new_tokens;
+  int32_t max_rollback_tokens;
+  float temperature;
+  float top_p;
+  int32_t seed;
+  int32_t num_threads;
+  const char *provider;
+  int32_t debug;
+} SherpaOnnxOnlineQwen3AsrModelConfig;
+
+typedef struct SherpaOnnxOnlineQwen3AsrConfig {
+  SherpaOnnxOnlineQwen3AsrModelConfig model_config;
+} SherpaOnnxOnlineQwen3AsrConfig;
+
+typedef struct SherpaOnnxOnlineQwen3AsrResult {
+  const char *text;
+  const char *confirmed_text;
+  const char *interim_text;
+  int32_t is_rollback;
+  float prefill_time_ms;
+  float decode_time_ms;
+  int32_t num_generated_tokens;
+  float tokens_per_second;
+  float ms_per_token;
+  const char *json;
+} SherpaOnnxOnlineQwen3AsrResult;
+
+typedef struct SherpaOnnxOnlineQwen3AsrRecognizer SherpaOnnxOnlineQwen3AsrRecognizer;
+typedef struct SherpaOnnxOnlineQwen3AsrStream SherpaOnnxOnlineQwen3AsrStream;
+
+SHERPA_ONNX_API const SherpaOnnxOnlineQwen3AsrRecognizer *
+SherpaOnnxCreateOnlineQwen3AsrRecognizer(
+    const SherpaOnnxOnlineQwen3AsrConfig *config);
+
+SHERPA_ONNX_API void SherpaOnnxDestroyOnlineQwen3AsrRecognizer(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer);
+
+SHERPA_ONNX_API const SherpaOnnxOnlineQwen3AsrStream *
+SherpaOnnxCreateOnlineQwen3AsrStream(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer);
+
+SHERPA_ONNX_API void SherpaOnnxDestroyOnlineQwen3AsrStream(
+    const SherpaOnnxOnlineQwen3AsrStream *stream);
+
+SHERPA_ONNX_API void SherpaOnnxOnlineQwen3AsrAcceptWaveform(
+    const SherpaOnnxOnlineQwen3AsrStream *stream, int32_t sampling_rate,
+    const float *waveform, int32_t n);
+
+SHERPA_ONNX_API void SherpaOnnxOnlineQwen3AsrInputFinished(
+    const SherpaOnnxOnlineQwen3AsrStream *stream);
+
+SHERPA_ONNX_API int32_t SherpaOnnxIsOnlineQwen3AsrStreamReady(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer,
+    const SherpaOnnxOnlineQwen3AsrStream *stream);
+
+SHERPA_ONNX_API void SherpaOnnxDecodeOnlineQwen3AsrStream(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer,
+    const SherpaOnnxOnlineQwen3AsrStream *stream);
+
+SHERPA_ONNX_API const SherpaOnnxOnlineQwen3AsrResult *
+SherpaOnnxGetOnlineQwen3AsrResult(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer,
+    const SherpaOnnxOnlineQwen3AsrStream *stream);
+
+SHERPA_ONNX_API void SherpaOnnxDestroyOnlineQwen3AsrResult(
+    const SherpaOnnxOnlineQwen3AsrResult *result);
+
+SHERPA_ONNX_API void SherpaOnnxResetOnlineQwen3AsrStream(
+    const SherpaOnnxOnlineQwen3AsrStream *stream);
+
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif

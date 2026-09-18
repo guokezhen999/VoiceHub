@@ -12,6 +12,8 @@
 struct SherpaOnnxOnlineRecognizer;
 struct SherpaOnnxOnlineStream;
 struct SherpaOnnxOfflineRecognizer;
+struct SherpaOnnxOnlineQwen3AsrRecognizer;
+struct SherpaOnnxOnlineQwen3AsrStream;
 struct SherpaOnnxVoiceActivityDetector;
 struct SherpaOnnxCircularBuffer;
 
@@ -55,6 +57,9 @@ class StreamingAsrPipeline {
   const SherpaOnnxOnlineRecognizer* online_recognizer_ = nullptr;
   const SherpaOnnxOnlineStream* online_stream_ = nullptr;
   const SherpaOnnxOfflineRecognizer* offline_recognizer_ = nullptr;
+  const SherpaOnnxOnlineQwen3AsrRecognizer* qwen3_recognizer_ = nullptr;
+  const SherpaOnnxOnlineQwen3AsrStream* qwen3_stream_ = nullptr;
+  bool IsQwen3() const { return qwen3_recognizer_ != nullptr && qwen3_stream_ != nullptr; }
   const SherpaOnnxVoiceActivityDetector* vad_ = nullptr;
   const SherpaOnnxCircularBuffer* circular_buffer_ = nullptr;
 
@@ -78,6 +83,9 @@ class StreamingAsrPipeline {
 
   // Result state.
   std::string partial_;
+  std::string confirmed_;
+  std::string interim_;
+  bool is_rollback_ = false;
   std::deque<FinalizedSegment> finalized_;
   bool speaking_ = false;
 

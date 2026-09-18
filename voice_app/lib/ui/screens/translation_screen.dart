@@ -326,9 +326,15 @@ class _TranslationScreenState extends State<TranslationScreen> {
                 ),
                 child: Row(
                   children: [
-                    const Text(
-                      'Backend Engine:',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: const Text(
+                          'Backend Engine:',
+                          style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                        ),
+                      ),
                     ),
                     const SizedBox(width: 8),
                     Flexible(
@@ -392,12 +398,16 @@ class _TranslationScreenState extends State<TranslationScreen> {
                           Expanded(
                             child: Row(
                               children: [
-                                const Text(
-                                  'Language Settings',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF2D3748),
+                                const Flexible(
+                                  child: Text(
+                                    'Language Settings',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF2D3748),
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                                 const SizedBox(width: 6),
@@ -956,8 +966,25 @@ class _TranslationScreenState extends State<TranslationScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF2D3748))),
-          Text(value, style: const TextStyle(fontSize: 12, fontFamily: 'monospace', color: Colors.grey)),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(
+                value,
+                style: const TextStyle(fontSize: 12, fontFamily: 'monospace', color: Colors.grey),
+              ),
+            ),
+          ),
         ],
       ),
     );

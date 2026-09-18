@@ -60,6 +60,17 @@ VoiceEngineHandle* voice_engine_create(const char* json_config) {
     cfg.provider = j.value("provider", "cpu");
     cfg.debug = j.value("debug", true);
 
+    // Qwen3 ASR
+    cfg.conv_frontend = j.value("conv_frontend", "");
+    cfg.tokenizer = j.value("tokenizer", "");
+    cfg.hotwords = j.value("hotwords", "");
+    cfg.chunk_size_ms = j.value("chunk_size_ms", 2000);
+    cfg.max_total_len = j.value("max_total_len", 512);
+    cfg.max_new_tokens = j.value("max_new_tokens", 64);
+    cfg.temperature = j.value("temperature", 0.0f);
+    cfg.top_p = j.value("top_p", 0.8f);
+    cfg.seed = j.value("seed", 42);
+
     if (j.contains("vad")) {
       const auto& v = j["vad"];
       cfg.vad_model = v.value("model", "");

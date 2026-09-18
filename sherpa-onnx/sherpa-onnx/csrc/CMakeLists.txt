@@ -278,6 +278,9 @@ list(APPEND sources
   funasr-nano-tokenizer.cc
   offline-qwen3-asr-model-config.cc
   offline-qwen3-asr-model.cc
+  online-qwen3-asr-model-config.cc
+  online-qwen3-asr-stream.cc
+  online-qwen3-asr-recognizer.cc
   offline-recognizer-qwen3-asr-impl.cc
   qwen-asr-tokenizer.cc
 )
@@ -520,6 +523,9 @@ if(SHERPA_ONNX_ENABLE_BINARY)
   add_executable(sherpa-onnx-vad sherpa-onnx-vad.cc)
 
   add_executable(sherpa-onnx-vad-with-offline-asr sherpa-onnx-vad-with-offline-asr.cc)
+  add_executable(sherpa-onnx-qwen3-asr-simulate-streaming sherpa-onnx-qwen3-asr-simulate-streaming.cc)
+  add_executable(sherpa-onnx-qwen3-asr-incremental-engine sherpa-onnx-qwen3-asr-incremental-engine.cc)
+  add_executable(sherpa-onnx-online-qwen3-asr-stream sherpa-onnx-online-qwen3-asr-stream.cc)
   add_executable(sherpa-onnx-vad-with-online-asr sherpa-onnx-vad-with-online-asr.cc)
 
   if(SHERPA_ONNX_ENABLE_TTS)
@@ -545,6 +551,9 @@ if(SHERPA_ONNX_ENABLE_BINARY)
     sherpa-onnx-online-punctuation
     sherpa-onnx-vad
     sherpa-onnx-vad-with-offline-asr
+    sherpa-onnx-qwen3-asr-simulate-streaming
+    sherpa-onnx-qwen3-asr-incremental-engine
+    sherpa-onnx-online-qwen3-asr-stream
     sherpa-onnx-vad-with-online-asr
   )
   if(SHERPA_ONNX_ENABLE_TTS)

@@ -1,3 +1,6 @@
+#include "sherpa-onnx/csrc/online-qwen3-asr-model-config.h"
+#include "sherpa-onnx/csrc/online-qwen3-asr-recognizer.h"
+#include "sherpa-onnx/csrc/online-qwen3-asr-stream.h"
 // sherpa-onnx/c-api/c-api.cc
 //
 // Copyright (c)  2023  Xiaomi Corporation
@@ -3708,4 +3711,155 @@ const char *SherpaOfflineDiacritizationAddDiacritics(
 void SherpaOfflineDiacritizationFreeText(const char *text) {
   if (!text) return;
   delete[] text;
+}
+
+
+// ============================================================
+// For Online Qwen3-ASR
+// ============================================================
+
+struct SherpaOnnxOnlineQwen3AsrRecognizer {
+  std::unique_ptr<sherpa_onnx::OnlineQwen3AsrRecognizer> impl;
+};
+
+struct SherpaOnnxOnlineQwen3AsrStream {
+  std::unique_ptr<sherpa_onnx::OnlineQwen3AsrStream> impl;
+  explicit SherpaOnnxOnlineQwen3AsrStream(
+      std::unique_ptr<sherpa_onnx::OnlineQwen3AsrStream> p)
+      : impl(std::move(p)) {}
+};
+
+const SherpaOnnxOnlineQwen3AsrRecognizer *
+SherpaOnnxCreateOnlineQwen3AsrRecognizer(
+    const SherpaOnnxOnlineQwen3AsrConfig *config) {
+  if (!config) return nullptr;
+  sherpa_onnx::OnlineQwen3ASRModelConfig mconfig;
+  if (config->model_config.conv_frontend)
+    mconfig.conv_frontend = config->model_config.conv_frontend;
+  if (config->model_config.encoder)
+    mconfig.encoder = config->model_config.encoder;
+  if (config->model_config.decoder)
+    mconfig.decoder = config->model_config.decoder;
+  if (config->model_config.tokenizer)
+    mconfig.tokenizer = config->model_config.tokenizer;
+  if (config->model_config.hotwords)
+    mconfig.hotwords = config->model_config.hotwords;
+  if (config->model_config.chunk_size_ms > 0)
+    mconfig.chunk_size_ms = config->model_config.chunk_size_ms;
+  if (config->model_config.max_total_len > 0)
+    mconfig.max_total_len = config->model_config.max_total_len;
+  if (config->model_config.max_new_tokens > 0)
+    mconfig.max_new_tokens = config->model_config.max_new_tokens;
+  if (config->model_config.max_rollback_tokens > 0)
+    mconfig.max_rollback_tokens = config->model_config.max_rollback_tokens;
+  if (config->model_config.temperature >= 0)
+    mconfig.temperature = config->model_config.temperature;
+  if (config->model_config.top_p >= 0)
+    mconfig.top_p = config->model_config.top_p;
+  mconfig.seed = config->model_config.seed;
+  if (config->model_config.num_threads > 0)
+    mconfig.num_threads = config->model_config.num_threads;
+  if (config->model_config.provider)
+    mconfig.provider = config->model_config.provider;
+  mconfig.debug = config->model_config.debug;
+
+  auto ans = new SherpaOnnxOnlineQwen3AsrRecognizer;
+  ans->impl = std::make_unique<sherpa_onnx::OnlineQwen3AsrRecognizer>(mconfig);
+  return ans;
+}
+
+void SherpaOnnxDestroyOnlineQwen3AsrRecognizer(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer) {
+  if (recognizer) delete recognizer;
+}
+
+const SherpaOnnxOnlineQwen3AsrStream *
+SherpaOnnxCreateOnlineQwen3AsrStream(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer) {
+  if (!recognizer || !recognizer->impl) return nullptr;
+  auto stream = recognizer->impl->CreateStream();
+  return new SherpaOnnxOnlineQwen3AsrStream(std::move(stream));
+}
+
+void SherpaOnnxDestroyOnlineQwen3AsrStream(
+    const SherpaOnnxOnlineQwen3AsrStream *stream) {
+  if (stream) delete stream;
+}
+
+void SherpaOnnxOnlineQwen3AsrAcceptWaveform(
+    const SherpaOnnxOnlineQwen3AsrStream *stream, int32_t sampling_rate,
+    const float *waveform, int32_t n) {
+  if (stream && stream->impl) {
+    stream->impl->AcceptWaveform(sampling_rate, waveform, n);
+  }
+}
+
+void SherpaOnnxOnlineQwen3AsrInputFinished(
+    const SherpaOnnxOnlineQwen3AsrStream *stream) {
+  if (stream && stream->impl) {
+    stream->impl->InputFinished();
+  }
+}
+
+int32_t SherpaOnnxIsOnlineQwen3AsrStreamReady(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer,
+    const SherpaOnnxOnlineQwen3AsrStream *stream) {
+  if (recognizer && recognizer->impl && stream && stream->impl) {
+    return recognizer->impl->IsReady(stream->impl.get()) ? 1 : 0;
+  }
+  return 0;
+}
+
+void SherpaOnnxDecodeOnlineQwen3AsrStream(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer,
+    const SherpaOnnxOnlineQwen3AsrStream *stream) {
+  if (recognizer && recognizer->impl && stream && stream->impl) {
+    recognizer->impl->DecodeStream(stream->impl.get());
+  }
+}
+
+static char *Qwen3CopyString(const std::string &src) {
+  char *dst = new char[src.size() + 1];
+  std::copy(src.begin(), src.end(), dst);
+  dst[src.size()] = 0;
+  return dst;
+}
+
+const SherpaOnnxOnlineQwen3AsrResult *
+SherpaOnnxGetOnlineQwen3AsrResult(
+    const SherpaOnnxOnlineQwen3AsrRecognizer *recognizer,
+    const SherpaOnnxOnlineQwen3AsrStream *stream) {
+  if (!recognizer || !recognizer->impl || !stream || !stream->impl)
+    return nullptr;
+
+  auto r = recognizer->impl->GetResult(stream->impl.get());
+  auto ans = new SherpaOnnxOnlineQwen3AsrResult;
+  ans->text = Qwen3CopyString(r.text);
+  ans->confirmed_text = Qwen3CopyString(r.confirmed_text);
+  ans->interim_text = Qwen3CopyString(r.interim_text);
+  ans->is_rollback = r.is_rollback ? 1 : 0;
+  ans->prefill_time_ms = r.prefill_time_ms;
+  ans->decode_time_ms = r.decode_time_ms;
+  ans->num_generated_tokens = r.num_generated_tokens;
+  ans->tokens_per_second = r.tokens_per_second;
+  ans->ms_per_token = r.ms_per_token;
+  ans->json = Qwen3CopyString(r.json);
+  return ans;
+}
+
+void SherpaOnnxDestroyOnlineQwen3AsrResult(
+    const SherpaOnnxOnlineQwen3AsrResult *result) {
+  if (!result) return;
+  delete[] result->text;
+  delete[] result->confirmed_text;
+  delete[] result->interim_text;
+  delete[] result->json;
+  delete result;
+}
+
+void SherpaOnnxResetOnlineQwen3AsrStream(
+    const SherpaOnnxOnlineQwen3AsrStream *stream) {
+  if (stream && stream->impl) {
+    stream->impl->Reset();
+  }
 }

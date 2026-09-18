@@ -76,25 +76,52 @@ class AsrService {
 
     final provider = (Platform.isMacOS || Platform.isIOS) ? 'coreml' : 'cpu';
 
-    final config = {
-      'mode': isOfflineModel ? 'offline' : 'online',
-      'encoder': model.asrEncoderPath!,
-      'decoder': model.asrDecoderPath!,
-      'joiner': model.asrJoinerPath!,
-      'tokens': model.tokensPath!,
-      'model_type': 'zipformer2',
-      'decoding_method': AdvancedSettings.asrDecodingMethod,
-      'max_active_paths': 4,
-      'num_threads': 1,
-      'provider': provider,
-      'debug': true,
-      ...buildAudioPipelineConfig(sileroModelPath),
-      'endpoint': {
-        'enable': true,
-        'rule1_min_trailing_silence': 2.4,
-        'rule2_min_trailing_silence': 1.0,
-      },
-    };
+    final Map<String, dynamic> config;
+    if (model.isQwen3Asr) {
+      config = {
+        'mode': 'online',
+        'model_type': 'qwen3',
+        'conv_frontend': model.convFrontendPath!,
+        'encoder': model.asrEncoderPath!,
+        'decoder': model.asrDecoderPath!,
+        'tokenizer': model.tokenizerDirPath!,
+        'chunk_size_ms': 2000,
+        'max_total_len': 512,
+        'max_new_tokens': 64,
+        'temperature': 0.0,
+        'top_p': 0.8,
+        'seed': 42,
+        'num_threads': 2,
+        'provider': 'cpu',
+        'debug': true,
+        ...buildAudioPipelineConfig(sileroModelPath),
+        'endpoint': {
+          'enable': true,
+          'rule1_min_trailing_silence': 2.4,
+          'rule2_min_trailing_silence': 1.0,
+        },
+      };
+    } else {
+      config = {
+        'mode': isOfflineModel ? 'offline' : 'online',
+        'encoder': model.asrEncoderPath!,
+        'decoder': model.asrDecoderPath!,
+        'joiner': model.asrJoinerPath ?? '',
+        'tokens': model.tokensPath ?? '',
+        'model_type': 'zipformer2',
+        'decoding_method': AdvancedSettings.asrDecodingMethod,
+        'max_active_paths': 4,
+        'num_threads': 1,
+        'provider': provider,
+        'debug': true,
+        ...buildAudioPipelineConfig(sileroModelPath),
+        'endpoint': {
+          'enable': true,
+          'rule1_min_trailing_silence': 2.4,
+          'rule2_min_trailing_silence': 1.0,
+        },
+      };
+    }
 
     _workerReceivePort = ReceivePort();
     final completer = Completer<void>();

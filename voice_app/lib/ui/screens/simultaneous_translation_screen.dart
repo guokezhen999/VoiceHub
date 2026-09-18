@@ -709,6 +709,8 @@ class _SimultaneousTranslationScreenState
                       fontWeight: FontWeight.bold,
                       color: Color(0xFF2D3748),
                     ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 Icon(
@@ -1156,6 +1158,8 @@ class _SimultaneousTranslationScreenState
             isRecording ? 'Listening & Translating...' : 'Ready to Record',
             style: const TextStyle(
                 fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF2D3748)),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 12),
           Row(

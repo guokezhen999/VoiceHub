@@ -324,12 +324,16 @@ class _TtsScreenState extends State<TtsScreen> {
                           Expanded(
                             child: Row(
                               children: [
-                                const Text(
-                                  'TTS Model Setup',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
-                                    color: Color(0xFF2D3748),
+                                const Flexible(
+                                  child: Text(
+                                    'TTS Model Setup',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.bold,
+                                      color: Color(0xFF2D3748),
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
                                 ),
                                 const SizedBox(width: 6),
@@ -588,9 +592,14 @@ class _TtsScreenState extends State<TtsScreen> {
 
                       Row(
                         children: [
-                          Text(
-                            'Speed: ${_speed.toStringAsFixed(1)}x',
-                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF2D3748)),
+                          Flexible(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                'Speed: ${_speed.toStringAsFixed(1)}x',
+                                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Color(0xFF2D3748)),
+                              ),
+                            ),
                           ),
                           Expanded(
                             child: Slider(

@@ -23,6 +23,17 @@ struct VoiceEngineConfig {
   std::string provider = "cpu";
   bool debug = true;
 
+  // Qwen3 ASR
+  std::string conv_frontend;
+  std::string tokenizer;
+  std::string hotwords;
+  int32_t chunk_size_ms = 2000;
+  int32_t max_total_len = 512;
+  int32_t max_new_tokens = 64;
+  float temperature = 0.0f;
+  float top_p = 0.8f;
+  int32_t seed = 42;
+
   // VAD (silero)
   std::string vad_model;
   float vad_threshold = 0.5f;

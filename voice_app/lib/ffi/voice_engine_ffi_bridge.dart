@@ -80,12 +80,18 @@ class VoiceEngineSegment {
 class VoiceEnginePollResult {
   final bool speaking;
   final String partial;
+  final String confirmed;
+  final String interim;
+  final bool isRollback;
   final List<String> finalized;
   final List<VoiceEngineSegment> segments;
 
   const VoiceEnginePollResult({
     required this.speaking,
     required this.partial,
+    this.confirmed = '',
+    this.interim = '',
+    this.isRollback = false,
     required this.finalized,
     required this.segments,
   });
@@ -93,6 +99,7 @@ class VoiceEnginePollResult {
   @override
   String toString() =>
       'VoiceEnginePollResult(speaking=$speaking, partial="$partial", '
+      'confirmed="$confirmed", interim="$interim", isRollback=$isRollback, '
       'finalized=${finalized.length}, segments=${segments.length})';
 }
 

@@ -1372,11 +1372,17 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        "3. Speech Synthesis (TTS)",
-                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
+                      const Expanded(
+                        child: Text(
+                          "3. Speech Synthesis (TTS)",
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
                             _useTts ? "Enabled" : "Disabled",
@@ -1556,7 +1562,15 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey)),
+        Expanded(
+          child: Text(
+            label,
+            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        const SizedBox(width: 8),
         InkWell(
           onTap: () => _openModelManagement(modelType),
           child: Text(
@@ -1620,7 +1634,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 16),
+        padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
         decoration: BoxDecoration(
           color: isSelected ? const Color(0xFF1E3C72) : Colors.grey.shade50,
           borderRadius: BorderRadius.circular(12),
@@ -1639,13 +1653,18 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(icon, size: 16, color: isSelected ? Colors.white : Colors.grey.shade600),
-            const SizedBox(width: 8),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.bold,
-                color: isSelected ? Colors.white : Colors.grey.shade700,
+            const SizedBox(width: 6),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.bold,
+                    color: isSelected ? Colors.white : Colors.grey.shade700,
+                  ),
+                ),
               ),
             ),
           ],
@@ -1895,6 +1914,8 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           Text(
             _pipelineStatus,
             style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF2D3748)),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 6),
 

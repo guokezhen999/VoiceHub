@@ -49,6 +49,8 @@ int main(int argc, char* argv[]) {
     if (source_text[0] == '[') {
         config.chat_mode = true;
         config.system_prompt = "You are a helpful assistant.";
+    } else {
+        config.enable_thinking = false;
     }
 
     // ---- Init translator ----

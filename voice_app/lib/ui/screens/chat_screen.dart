@@ -548,46 +548,52 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (_isInitialized) ...[
-                        const SizedBox(width: 4),
-                        const Text(
-                          'Think',
-                          style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(width: 4),
-                        SizedBox(
-                          height: 20,
-                          width: 36,
-                          child: FittedBox(
-                            fit: BoxFit.contain,
-                            child: Switch(
-                              value: _enableThinking,
-                              activeColor: const Color(0xFF1E3C72),
-                              onChanged: (val) {
-                                setState(() {
-                                  _enableThinking = val;
-                                });
-                              },
+                  Flexible(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerRight,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_isInitialized) ...[
+                            const SizedBox(width: 4),
+                            const Text(
+                              'Think',
+                              style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold),
+                            ),
+                            const SizedBox(width: 4),
+                            SizedBox(
+                              height: 20,
+                              width: 36,
+                              child: FittedBox(
+                                fit: BoxFit.contain,
+                                child: Switch(
+                                  value: _enableThinking,
+                                  activeColor: const Color(0xFF1E3C72),
+                                  onChanged: (val) {
+                                    setState(() {
+                                      _enableThinking = val;
+                                    });
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
+                          const SizedBox(width: 8),
+                          TextButton.icon(
+                            onPressed: (_bubbles.isEmpty || _isGenerating) ? null : _clearHistory,
+                            icon: const Icon(Icons.add_comment_outlined, size: 14),
+                            label: const Text('New Chat', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.red.shade400,
+                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                             ),
                           ),
-                        ),
-                      ],
-                      const SizedBox(width: 8),
-                      TextButton.icon(
-                        onPressed: (_bubbles.isEmpty || _isGenerating) ? null : _clearHistory,
-                        icon: const Icon(Icons.add_comment_outlined, size: 14),
-                        label: const Text('New Chat', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.red.shade400,
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
+                        ],
                       ),
-                    ],
+                    ),
                   ),
                 ],
               ),

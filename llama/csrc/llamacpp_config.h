@@ -23,7 +23,7 @@ struct LlamaConfig {
 
     // Chat mode (when true, uses system_prompt instead of translation prompt)
     bool chat_mode = false;
-    bool enable_thinking = true; // when false in chat mode, appends </think> to prompt
+    bool enable_thinking = true; // when false, appends <think>\n\n</think>\n\n to prompt
     std::string system_prompt; // custom system prompt for chat mode
 };
 

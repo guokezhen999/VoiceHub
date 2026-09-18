@@ -15,6 +15,14 @@ static const int32_t kSampleRate = 16000;
 StreamingAsrPipeline::~StreamingAsrPipeline() { Release(); }
 
 void StreamingAsrPipeline::Release() {
+  if (qwen3_stream_) {
+    SherpaOnnxDestroyOnlineQwen3AsrStream(qwen3_stream_);
+    qwen3_stream_ = nullptr;
+  }
+  if (qwen3_recognizer_) {
+    SherpaOnnxDestroyOnlineQwen3AsrRecognizer(qwen3_recognizer_);
+    qwen3_recognizer_ = nullptr;
+  }
   if (online_stream_) {
     SherpaOnnxDestroyOnlineStream(online_stream_);
     online_stream_ = nullptr;
@@ -38,11 +46,21 @@ void StreamingAsrPipeline::Release() {
 }
 
 void StreamingAsrPipeline::RecreateOnlineStream() {
+  if (IsQwen3()) {
+    if (qwen3_stream_) {
+      SherpaOnnxDestroyOnlineQwen3AsrStream(qwen3_stream_);
+      qwen3_stream_ = nullptr;
+    }
+    qwen3_stream_ = SherpaOnnxCreateOnlineQwen3AsrStream(qwen3_recognizer_);
+    return;
+  }
   if (online_stream_) {
     SherpaOnnxDestroyOnlineStream(online_stream_);
     online_stream_ = nullptr;
   }
-  online_stream_ = SherpaOnnxCreateOnlineStream(online_recognizer_);
+  if (online_recognizer_) {
+    online_stream_ = SherpaOnnxCreateOnlineStream(online_recognizer_);
+  }
 }
 
 std::string StreamingAsrPipeline::GetOnlineText() {
@@ -66,6 +84,9 @@ bool StreamingAsrPipeline::Init(const VoiceEngineConfig& config) {
   last_endpoint_sample_ = 0;
   stream_samples_processed_ = 0;
   partial_.clear();
+  confirmed_.clear();
+  interim_.clear();
+  is_rollback_ = false;
   finalized_.clear();
   speaking_ = false;
 
@@ -97,7 +118,37 @@ bool StreamingAsrPipeline::Init(const VoiceEngineConfig& config) {
     return false;
   }
 
-  if (config_.mode == AsrMode::kOnline) {
+  bool is_qwen3 = (config_.model_type == "qwen3" || config_.model_type == "qwen3_asr" ||
+                   !config_.conv_frontend.empty());
+  if (is_qwen3) {
+    SherpaOnnxOnlineQwen3AsrConfig cfg;
+    std::memset(&cfg, 0, sizeof(cfg));
+    cfg.model_config.conv_frontend = config_.conv_frontend.c_str();
+    cfg.model_config.encoder = config_.encoder.c_str();
+    cfg.model_config.decoder = config_.decoder.c_str();
+    cfg.model_config.tokenizer = config_.tokenizer.c_str();
+    cfg.model_config.hotwords = config_.hotwords.c_str();
+    cfg.model_config.chunk_size_ms = config_.chunk_size_ms;
+    cfg.model_config.max_total_len = config_.max_total_len;
+    cfg.model_config.max_new_tokens = config_.max_new_tokens;
+    cfg.model_config.temperature = config_.temperature;
+    cfg.model_config.top_p = config_.top_p;
+    cfg.model_config.seed = config_.seed;
+    cfg.model_config.num_threads = config_.num_threads;
+    cfg.model_config.provider = config_.provider.c_str();
+    cfg.model_config.debug = config_.debug ? 1 : 0;
+
+    qwen3_recognizer_ = SherpaOnnxCreateOnlineQwen3AsrRecognizer(&cfg);
+    if (!qwen3_recognizer_) {
+      last_error_ = "Failed to create OnlineQwen3AsrRecognizer";
+      return false;
+    }
+    qwen3_stream_ = SherpaOnnxCreateOnlineQwen3AsrStream(qwen3_recognizer_);
+    if (!qwen3_stream_) {
+      last_error_ = "Failed to create OnlineQwen3AsrStream";
+      return false;
+    }
+  } else if (config_.mode == AsrMode::kOnline) {
     SherpaOnnxOnlineRecognizerConfig cfg;
     std::memset(&cfg, 0, sizeof(cfg));
     cfg.feat_config.sample_rate = kSampleRate;
@@ -161,6 +212,111 @@ void StreamingAsrPipeline::AcceptWaveform(const float* samples, int32_t n) {
 
   SherpaOnnxCircularBufferPush(circular_buffer_, samples, n);
   const int32_t window = config_.vad_window_size;
+
+  if (IsQwen3()) {
+    while (SherpaOnnxCircularBufferSize(circular_buffer_) >= window) {
+      const int32_t head = SherpaOnnxCircularBufferHead(circular_buffer_);
+      const float* w = SherpaOnnxCircularBufferGet(circular_buffer_, head, window);
+      SherpaOnnxCircularBufferPop(circular_buffer_, window);
+      total_samples_popped_ += window;
+
+      SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad_, w, window);
+
+      if (SherpaOnnxVoiceActivityDetectorDetected(vad_)) {
+        if (!vad_ever_detected_) {
+          vad_ever_detected_ = true;
+          speech_start_sample_ = total_samples_popped_ - pre_speech_size_;
+          last_endpoint_sample_ = speech_start_sample_;
+          stream_samples_processed_ = 0;
+          for (const auto& buffered : pre_speech_) {
+            SherpaOnnxOnlineQwen3AsrAcceptWaveform(qwen3_stream_, kSampleRate,
+                                                  buffered.data(),
+                                                  static_cast<int32_t>(buffered.size()));
+            stream_samples_processed_ += static_cast<int32_t>(buffered.size());
+          }
+          pre_speech_.clear();
+          pre_speech_size_ = 0;
+        }
+        post_speech_size_ = 0;
+        SherpaOnnxOnlineQwen3AsrAcceptWaveform(qwen3_stream_, kSampleRate, w, window);
+        stream_samples_processed_ += window;
+      } else if (!vad_ever_detected_) {
+        pre_speech_.emplace_back(w, w + window);
+        pre_speech_size_ += window;
+        while (pre_speech_size_ > config_.max_pre_speech_samples) {
+          pre_speech_size_ -= static_cast<int32_t>(pre_speech_.front().size());
+          pre_speech_.erase(pre_speech_.begin());
+        }
+      } else if (post_speech_size_ + window <= config_.max_post_speech_samples) {
+        SherpaOnnxOnlineQwen3AsrAcceptWaveform(qwen3_stream_, kSampleRate, w, window);
+        post_speech_size_ += window;
+        stream_samples_processed_ += window;
+      }
+
+      SherpaOnnxCircularBufferFree(w);
+
+      // Real-time decode
+      if (vad_ever_detected_) {
+        while (SherpaOnnxIsOnlineQwen3AsrStreamReady(qwen3_recognizer_, qwen3_stream_)) {
+          SherpaOnnxDecodeOnlineQwen3AsrStream(qwen3_recognizer_, qwen3_stream_);
+          const SherpaOnnxOnlineQwen3AsrResult* r =
+              SherpaOnnxGetOnlineQwen3AsrResult(qwen3_recognizer_, qwen3_stream_);
+          if (r) {
+            confirmed_ = r->confirmed_text ? r->confirmed_text : "";
+            interim_ = r->interim_text ? r->interim_text : "";
+            is_rollback_ = (r->is_rollback != 0);
+            partial_ = (r->text ? r->text : (confirmed_ + interim_));
+            SherpaOnnxDestroyOnlineQwen3AsrResult(r);
+          }
+        }
+      }
+
+      // Completed VAD segment signals utterance end: fallback finalize.
+      while (!SherpaOnnxVoiceActivityDetectorEmpty(vad_)) {
+        const SherpaOnnxSpeechSegment* seg =
+            SherpaOnnxVoiceActivityDetectorFront(vad_);
+        SherpaOnnxVoiceActivityDetectorPop(vad_);
+
+        SherpaOnnxOnlineQwen3AsrInputFinished(qwen3_stream_);
+        while (SherpaOnnxIsOnlineQwen3AsrStreamReady(qwen3_recognizer_, qwen3_stream_)) {
+          SherpaOnnxDecodeOnlineQwen3AsrStream(qwen3_recognizer_, qwen3_stream_);
+        }
+
+        const SherpaOnnxOnlineQwen3AsrResult* r =
+            SherpaOnnxGetOnlineQwen3AsrResult(qwen3_recognizer_, qwen3_stream_);
+        std::string final_text = (r && r->text) ? r->text : (confirmed_ + interim_);
+        if (r) SherpaOnnxDestroyOnlineQwen3AsrResult(r);
+
+        RecreateOnlineStream();
+        vad_ever_detected_ = false;
+        pre_speech_.clear();
+        pre_speech_size_ = 0;
+        post_speech_size_ = 0;
+        last_endpoint_sample_ = 0;
+        stream_samples_processed_ = 0;
+
+        if (!final_text.empty()) {
+          double start_sec = 0.0;
+          double end_sec = 0.0;
+          if (seg) {
+            start_sec = seg->start / static_cast<double>(kSampleRate);
+            end_sec = (seg->start + seg->n) / static_cast<double>(kSampleRate);
+          }
+          finalized_.push_back({final_text, start_sec, end_sec});
+        }
+        if (seg) {
+          SherpaOnnxDestroySpeechSegment(seg);
+        }
+        partial_.clear();
+        confirmed_.clear();
+        interim_.clear();
+        is_rollback_ = false;
+      }
+    }
+
+    speaking_ = SherpaOnnxVoiceActivityDetectorDetected(vad_) != 0;
+    return;
+  }
 
   if (config_.mode == AsrMode::kOnline) {
     // ---- Online path ----
@@ -243,34 +399,28 @@ void StreamingAsrPipeline::AcceptWaveform(const float* samples, int32_t n) {
         pre_speech_.clear();
         pre_speech_size_ = 0;
         post_speech_size_ = 0;
-
-        if (!final_text.empty()) {
-          double start_sec = (last_endpoint_sample_ > 0)
-              ? last_endpoint_sample_ / static_cast<double>(kSampleRate)
-              : seg->start / static_cast<double>(kSampleRate);
-          double end_sec = (last_endpoint_sample_ > 0 && stream_samples_processed_ > 0)
-              ? (last_endpoint_sample_ + stream_samples_processed_) / static_cast<double>(kSampleRate)
-              : (seg->start + seg->n) / static_cast<double>(kSampleRate);
-          finalized_.push_back({final_text, start_sec, end_sec});
-        }
         last_endpoint_sample_ = 0;
         stream_samples_processed_ = 0;
 
+        if (!final_text.empty()) {
+          double start_sec = 0.0;
+          double end_sec = 0.0;
+          if (seg) {
+            start_sec = seg->start / static_cast<double>(kSampleRate);
+            end_sec = (seg->start + seg->n) / static_cast<double>(kSampleRate);
+          }
+          finalized_.push_back({final_text, start_sec, end_sec});
+        }
         if (seg) {
           SherpaOnnxDestroySpeechSegment(seg);
         }
-        partial_.clear();
       }
 
       SherpaOnnxCircularBufferFree(w);
     }
 
-    // Drain pending frames and refresh the partial result.
-    while (SherpaOnnxIsOnlineStreamReady(online_recognizer_, online_stream_)) {
-      SherpaOnnxDecodeOnlineStream(online_recognizer_, online_stream_);
-    }
-    partial_ = GetOnlineText();
     speaking_ = SherpaOnnxVoiceActivityDetectorDetected(vad_) != 0;
+    partial_ = GetOnlineText();
   } else {
     // ---- Offline path ----
     while (SherpaOnnxCircularBufferSize(circular_buffer_) >= window) {
@@ -313,9 +463,45 @@ void StreamingAsrPipeline::AcceptWaveform(const float* samples, int32_t n) {
 
 void StreamingAsrPipeline::Flush() {
   if (!vad_) return;
-  // Force the VAD to emit a segment for any buffered tail samples, mirroring
-  // the Dart _stopRecording path that calls vad.flush() before draining.
   SherpaOnnxVoiceActivityDetectorFlush(vad_);
+
+  if (IsQwen3()) {
+    if (!qwen3_recognizer_ || !qwen3_stream_) return;
+    SherpaOnnxOnlineQwen3AsrInputFinished(qwen3_stream_);
+    while (SherpaOnnxIsOnlineQwen3AsrStreamReady(qwen3_recognizer_, qwen3_stream_)) {
+      SherpaOnnxDecodeOnlineQwen3AsrStream(qwen3_recognizer_, qwen3_stream_);
+    }
+    const SherpaOnnxOnlineQwen3AsrResult* r =
+        SherpaOnnxGetOnlineQwen3AsrResult(qwen3_recognizer_, qwen3_stream_);
+    std::string final_text = (r && r->text) ? r->text : (confirmed_ + interim_);
+    if (r) SherpaOnnxDestroyOnlineQwen3AsrResult(r);
+
+    while (!SherpaOnnxVoiceActivityDetectorEmpty(vad_)) {
+      const SherpaOnnxSpeechSegment* seg =
+          SherpaOnnxVoiceActivityDetectorFront(vad_);
+      SherpaOnnxVoiceActivityDetectorPop(vad_);
+      if (seg) {
+        SherpaOnnxDestroySpeechSegment(seg);
+      }
+    }
+
+    RecreateOnlineStream();
+    vad_ever_detected_ = false;
+    pre_speech_.clear();
+    pre_speech_size_ = 0;
+    post_speech_size_ = 0;
+
+    if (!final_text.empty()) {
+      double start_sec = last_endpoint_sample_ / static_cast<double>(kSampleRate);
+      double end_sec = (last_endpoint_sample_ + stream_samples_processed_) / static_cast<double>(kSampleRate);
+      finalized_.push_back({final_text, start_sec, end_sec});
+    }
+    partial_.clear();
+    confirmed_.clear();
+    interim_.clear();
+    is_rollback_ = false;
+    return;
+  }
 
   if (config_.mode == AsrMode::kOnline) {
     if (!online_recognizer_ || !online_stream_) return;
@@ -384,11 +570,16 @@ void StreamingAsrPipeline::Reset() {
   if (circular_buffer_) SherpaOnnxCircularBufferReset(circular_buffer_);
   if (online_recognizer_ && online_stream_)
     SherpaOnnxOnlineStreamReset(online_recognizer_, online_stream_);
+  if (qwen3_recognizer_ && qwen3_stream_)
+    SherpaOnnxResetOnlineQwen3AsrStream(qwen3_stream_);
   vad_ever_detected_ = false;
   pre_speech_.clear();
   pre_speech_size_ = 0;
   post_speech_size_ = 0;
   partial_.clear();
+  confirmed_.clear();
+  interim_.clear();
+  is_rollback_ = false;
   finalized_.clear();
   speaking_ = false;
 }
@@ -397,6 +588,9 @@ std::string StreamingAsrPipeline::PollJson() {
   nlohmann::json j;
   j["speaking"] = speaking_;
   j["partial"] = partial_;
+  j["confirmed"] = confirmed_;
+  j["interim"] = interim_;
+  j["is_rollback"] = is_rollback_;
   std::vector<std::string> out;
   nlohmann::json segments = nlohmann::json::array();
   out.reserve(finalized_.size());

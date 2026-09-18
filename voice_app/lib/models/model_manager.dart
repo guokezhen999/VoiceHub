@@ -172,6 +172,9 @@ class ModelInfo {
         print('Error reading metadata.json: $e');
       }
     }
+    if (isQwen3Asr) {
+      return ['Chinese', 'English', 'Cantonese', 'Japanese', 'Korean', 'Spanish', 'French', 'German', 'Russian'];
+    }
     return [language];
   }
 
@@ -386,14 +389,37 @@ class ModelInfo {
 
 
   // ASR specific resolved paths
-  String? get asrEncoderPath => _findFile('encoder.onnx');
-  String? get asrDecoderPath => _findFile('decoder.onnx');
-  String? get asrJoinerPath => _findFile('joiner.onnx');
+  String? get asrEncoderPath => _findFile('encoder.onnx') ?? _findFile('encoder.int8.onnx');
+  String? get asrDecoderPath => _findFile('decoder.onnx') ?? _findFile('decoder.int8.onnx');
+  String? get asrJoinerPath => _findFile('joiner.onnx') ?? _findFile('joiner.int8.onnx');
   String? get tokensPath => _findFile('tokens.txt');
+  String? get convFrontendPath => _findFile('conv_frontend.onnx') ?? _findFile('conv_frontend.int8.onnx');
+  String? get tokenizerDirPath {
+    final dir = Directory(path);
+    if (!dir.existsSync()) return null;
+    try {
+      for (var entity in dir.listSync(recursive: true)) {
+        if (entity is Directory && p.basename(entity.path) == 'tokenizer') {
+          return entity.path;
+        }
+      }
+    } catch (_) {}
+    if (File(p.join(path, 'vocab.json')).existsSync() && File(p.join(path, 'merges.txt')).existsSync()) {
+      return path;
+    }
+    return null;
+  }
+
+  bool get isQwen3Asr =>
+      convFrontendPath != null &&
+      asrEncoderPath != null &&
+      asrDecoderPath != null &&
+      tokenizerDirPath != null;
 
   bool? _isStreamingCache;
   bool get isStreamingASR {
     if (type != 'asr') return false;
+    if (isQwen3Asr) return true;
     if (_isStreamingCache != null) return _isStreamingCache!;
 
     final encPath = asrEncoderPath;
@@ -662,6 +688,7 @@ class ModelInfo {
 
   bool get isValid {
     if (type == 'asr') {
+      if (isQwen3Asr) return true;
       return asrEncoderPath != null &&
           asrDecoderPath != null &&
           asrJoinerPath != null &&
@@ -1371,11 +1398,14 @@ class ModelManager {
     List<String> encoders = [];
     List<String> decoders = [];
     List<String> joiners = [];
+    List<String> convFrontends = [];
     List<String> models = [];
 
     for (final path in onnxFiles) {
       final name = p.basename(path).toLowerCase();
-      if (name.startsWith('encoder')) {
+      if (name.startsWith('conv_frontend') || name.startsWith('conv-frontend') || name.startsWith('convfrontend')) {
+        convFrontends.add(path);
+      } else if (name.startsWith('encoder')) {
         encoders.add(path);
       } else if (name.startsWith('decoder')) {
         decoders.add(path);
@@ -1414,8 +1444,10 @@ class ModelManager {
     final bestEncoder = selectBest(encoders, type);
     final bestDecoder = selectBest(decoders, type);
     final bestJoiner = selectBest(joiners, type);
+    final bestConvFrontend = selectBest(convFrontends, type);
 
     if (type == 'asr') {
+      if (bestConvFrontend != null) result[bestConvFrontend] = 'conv_frontend.onnx';
       if (bestEncoder != null) result[bestEncoder] = 'encoder.onnx';
       if (bestDecoder != null) result[bestDecoder] = 'decoder.onnx';
       if (bestJoiner != null) result[bestJoiner] = 'joiner.onnx';
@@ -1471,7 +1503,13 @@ class ModelManager {
       final name = p.basename(path).toLowerCase();
       final segments = p.split(p.normalize(path));
 
-      if (name == 'tokens.txt') {
+      if (segments.contains('tokenizer')) {
+        final idx = segments.indexOf('tokenizer');
+        final subPath = p.joinAll(segments.sublist(idx));
+        result[path] = subPath;
+      } else if (name == 'merges.txt' || name == 'tokenizer_config.json' || name == 'tokenizer.json') {
+        result[path] = name;
+      } else if (name == 'tokens.txt') {
         result[path] = 'tokens.txt';
       } else if (name == 'vocab.json') {
         result[path] = 'vocab.json';

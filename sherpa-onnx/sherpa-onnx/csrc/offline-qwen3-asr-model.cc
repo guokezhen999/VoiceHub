@@ -290,6 +290,7 @@ class OfflineQwen3ASRModel::Impl {
                   &decoder_input_names_ptr_, &decoder_output_names_,
                   &decoder_output_names_ptr_);
 
+
     size_t num_dec_outputs = decoder_output_names_.size();
     if (num_dec_outputs < 1 || ((num_dec_outputs - 1) % 2) != 0) {
       SHERPA_ONNX_LOGE(
@@ -477,6 +478,7 @@ class OfflineQwen3ASRModel::Impl {
       binding.SynchronizeOutputs();
       outputs = binding.GetOutputValues();
     } else {
+
       outputs = decoder_sess_->Run(
           {}, input_names_ptr.data(), inputs.data(), inputs.size(),
           decoder_output_names_ptr_.data(), decoder_output_names_ptr_.size());

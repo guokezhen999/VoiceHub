@@ -231,6 +231,8 @@ class _DualDialogueHistorySheetState extends State<DualDialogueHistorySheet> {
                                 '${isCurrent ? ' · Current' : ''}\n'
                                 '${_preview(item.preview)}',
                                 style: TextStyle(fontSize: 11, color: Colors.grey.shade600, height: 1.35),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             isThreeLine: true,
@@ -240,34 +242,40 @@ class _DualDialogueHistorySheetState extends State<DualDialogueHistorySheet> {
                                     height: 24,
                                     child: CircularProgressIndicator(strokeWidth: 2),
                                   )
-                                : Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        tooltip: 'Preview',
-                                        onPressed: () => _previewItem(item),
-                                        icon: const Icon(
-                                          Icons.visibility_outlined,
-                                          color: Color(0xFF1E3C72),
-                                          size: 20,
-                                        ),
-                                      ),
-                                      if (widget.onLoad != null)
+                                : FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
                                         IconButton(
-                                          tooltip: 'Load',
-                                          onPressed: () => _loadItem(item),
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: 'Preview',
+                                          onPressed: () => _previewItem(item),
                                           icon: const Icon(
-                                            Icons.input_rounded,
+                                            Icons.visibility_outlined,
                                             color: Color(0xFF1E3C72),
                                             size: 20,
                                           ),
                                         ),
-                                      IconButton(
-                                        tooltip: 'Delete',
-                                        onPressed: () => _deleteItem(item),
-                                        icon: Icon(Icons.delete_outline, color: Colors.red.shade400, size: 20),
-                                      ),
-                                    ],
+                                        if (widget.onLoad != null)
+                                          IconButton(
+                                            visualDensity: VisualDensity.compact,
+                                            tooltip: 'Load',
+                                            onPressed: () => _loadItem(item),
+                                            icon: const Icon(
+                                              Icons.input_rounded,
+                                              color: Color(0xFF1E3C72),
+                                              size: 20,
+                                            ),
+                                          ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: 'Delete',
+                                          onPressed: () => _deleteItem(item),
+                                          icon: Icon(Icons.delete_outline, color: Colors.red.shade400, size: 20),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                           );
                         },

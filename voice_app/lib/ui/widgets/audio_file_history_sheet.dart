@@ -256,6 +256,8 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
                   child: Text(
                     widget.title,
                     style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 IconButton(
@@ -330,6 +332,8 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
                                 ' · ${item.duration.toStringAsFixed(1)}s'
                                 ' · ${item.segmentCount} segments',
                                 style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                             trailing: busy
@@ -338,25 +342,31 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
                                     height: 24,
                                     child: CircularProgressIndicator(strokeWidth: 2),
                                   )
-                                : Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      IconButton(
-                                        tooltip: 'Rename',
-                                        onPressed: () => _renameItem(item),
-                                        icon: Icon(Icons.edit_outlined, color: Colors.blueGrey.shade600, size: 20),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Open chat bubbles',
-                                        onPressed: () => _previewItem(item),
-                                        icon: const Icon(Icons.forum_outlined, color: Color(0xFF1E3C72), size: 20),
-                                      ),
-                                      IconButton(
-                                        tooltip: 'Delete',
-                                        onPressed: () => _deleteItem(item),
-                                        icon: Icon(Icons.delete_outline, color: Colors.red.shade400, size: 20),
-                                      ),
-                                    ],
+                                : FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: 'Rename',
+                                          onPressed: () => _renameItem(item),
+                                          icon: Icon(Icons.edit_outlined, color: Colors.blueGrey.shade600, size: 20),
+                                        ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: 'Open chat bubbles',
+                                          onPressed: () => _previewItem(item),
+                                          icon: const Icon(Icons.forum_outlined, color: Color(0xFF1E3C72), size: 20),
+                                        ),
+                                        IconButton(
+                                          visualDensity: VisualDensity.compact,
+                                          tooltip: 'Delete',
+                                          onPressed: () => _deleteItem(item),
+                                          icon: Icon(Icons.delete_outline, color: Colors.red.shade400, size: 20),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                           );
                         },
@@ -660,6 +670,8 @@ class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewS
                             ' · ${widget.session.sourceLang}→${widget.session.targetLang}'
                             ' · ${widget.session.duration.toStringAsFixed(1)}s',
                             style: TextStyle(fontSize: 11, color: Colors.grey.shade500),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
                         ],
                       ),

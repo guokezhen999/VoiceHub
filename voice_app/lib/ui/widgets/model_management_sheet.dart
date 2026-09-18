@@ -934,6 +934,8 @@ class _ModelTileState extends State<ModelTile> {
           Text(
             label,
             style: const TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 2),
           Text(
@@ -1001,21 +1003,25 @@ class _ModelTileState extends State<ModelTile> {
                               const SizedBox(height: 4),
                               Row(
                                 children: [
-                                  Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: widget.model.isStreaming ? Colors.green[50] : Colors.orange[50],
-                                      borderRadius: BorderRadius.circular(4),
-                                      border: Border.all(
-                                        color: widget.model.isStreaming ? Colors.green[200]! : Colors.orange[200]!,
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.centerLeft,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: widget.model.isStreaming ? Colors.green[50] : Colors.orange[50],
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: Border.all(
+                                          color: widget.model.isStreaming ? Colors.green[200]! : Colors.orange[200]!,
+                                        ),
                                       ),
-                                    ),
-                                    child: Text(
-                                      widget.model.isStreaming ? 'Streaming' : 'Non-Streaming',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        color: widget.model.isStreaming ? Colors.green[700] : Colors.orange[700],
+                                      child: Text(
+                                        widget.model.isStreaming ? 'Streaming' : 'Non-Streaming',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.bold,
+                                          color: widget.model.isStreaming ? Colors.green[700] : Colors.orange[700],
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -1026,6 +1032,8 @@ class _ModelTileState extends State<ModelTile> {
                             Text(
                               'Size: $_sizeStr',
                               style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: Colors.blue),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ),

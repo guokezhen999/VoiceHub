@@ -1265,10 +1265,15 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(
-                      'ASR Progress: ${(_asrProgress * 100).toStringAsFixed(1)}%',
-                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.indigo),
+                    Expanded(
+                      child: Text(
+                        'ASR Progress: ${(_asrProgress * 100).toStringAsFixed(1)}%',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.indigo),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     if (!_enableTranslation || _asrProgress < 1.0)
                       const SizedBox(
                         width: 12,
@@ -1293,10 +1298,15 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Translation Progress: ${(_translationProgress * 100).toStringAsFixed(1)}%',
-                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.teal),
+                      Expanded(
+                        child: Text(
+                          'Translation Progress: ${(_translationProgress * 100).toStringAsFixed(1)}%',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Colors.teal),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       if (_translationProgress < 1.0)
                         const SizedBox(
                           width: 12,
@@ -1311,9 +1321,15 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Tokens: $_totalTranslationTokens  |  Speed: ${_translationTokensPerSec != null ? _translationTokensPerSec!.toStringAsFixed(1) : '0.0'} tok/s',
-                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.purple),
+                      Expanded(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Tokens: $_totalTranslationTokens  |  Speed: ${_translationTokensPerSec != null ? _translationTokensPerSec!.toStringAsFixed(1) : '0.0'} tok/s',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Colors.purple),
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -1361,13 +1377,23 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'Processing Metrics',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black87),
+                const Expanded(
+                  child: Text(
+                    'Processing Metrics',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.black87),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-                Text(
-                  'Audio Duration: ${_fileDuration!.toStringAsFixed(1)}s',
-                  style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w500),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      'Audio Duration: ${_fileDuration!.toStringAsFixed(1)}s',
+                      style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w500),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -1492,7 +1518,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
                           children: [
                             Icon(Icons.copy_rounded, size: 18),
                             SizedBox(width: 8),
-                            Text('Copy SRT Format'),
+                            Expanded(child: Text('Copy SRT Format', maxLines: 1, overflow: TextOverflow.ellipsis)),
                           ],
                         ),
                       ),
@@ -1502,7 +1528,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
                           children: [
                             Icon(Icons.text_format_rounded, size: 18),
                             SizedBox(width: 8),
-                            Text('Copy Plain Text'),
+                            Expanded(child: Text('Copy Plain Text', maxLines: 1, overflow: TextOverflow.ellipsis)),
                           ],
                         ),
                       ),
@@ -1513,7 +1539,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
                           children: [
                             Icon(Icons.download_rounded, size: 18),
                             SizedBox(width: 8),
-                            Text('Export SRT File'),
+                            Expanded(child: Text('Export SRT File', maxLines: 1, overflow: TextOverflow.ellipsis)),
                           ],
                         ),
                       ),
@@ -1523,7 +1549,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
                           children: [
                             Icon(Icons.archive_outlined, size: 18),
                             SizedBox(width: 8),
-                            Text('Export ZIP Archive (MD + Audio)'),
+                            Expanded(child: Text('Export ZIP Archive (MD + Audio)', maxLines: 1, overflow: TextOverflow.ellipsis)),
                           ],
                         ),
                       ),

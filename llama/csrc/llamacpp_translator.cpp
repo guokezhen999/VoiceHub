@@ -312,9 +312,9 @@ std::string LlamaTranslator::BuildPrompt(const std::string& source_text) {
 
     std::string prompt(buf.data(), n);
 
-    if (!config_.enable_thinking) {
-        // Append </think> to bypass reasoning model thinking blocks
-        prompt += "</think>\n";
+    if (!config_.enable_thinking && !IsHunyuanMtModel(config_.model_path)) {
+        // Append official Qwen3 empty thinking block to bypass reasoning mode
+        prompt += "<think>\n\n</think>\n\n";
     }
 
     std::fprintf(stderr, "\n--- LLAMA TRANSLATOR PROMPT START ---\n%s\n--- LLAMA TRANSLATOR PROMPT END ---\n\n", prompt.c_str());
@@ -457,7 +457,8 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
     auto t_decode_start = std::chrono::high_resolution_clock::now();
     std::string partial;
 
-    bool prompt_ends_with_think = (!config_.chat_mode || !config_.enable_thinking);
+    bool prompt_ends_with_think = (!config_.chat_mode || !config_.enable_thinking) &&
+                                  !IsHunyuanMtModel(config_.model_path);
 
     llama_token next_token;
     for (int i = 0; i < config_.max_tokens; i++) {
