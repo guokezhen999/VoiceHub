@@ -3786,6 +3786,14 @@ void SherpaOnnxDestroyOnlineQwen3AsrStream(
   if (stream) delete stream;
 }
 
+void SherpaOnnxOnlineQwen3AsrStreamSetOption(
+    const SherpaOnnxOnlineQwen3AsrStream *stream, const char *key,
+    const char *value) {
+  if (stream && stream->impl && key && value) {
+    stream->impl->SetOption(key, value);
+  }
+}
+
 void SherpaOnnxOnlineQwen3AsrAcceptWaveform(
     const SherpaOnnxOnlineQwen3AsrStream *stream, int32_t sampling_rate,
     const float *waveform, int32_t n) {

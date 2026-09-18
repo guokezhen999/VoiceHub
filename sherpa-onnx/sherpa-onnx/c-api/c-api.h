@@ -4735,6 +4735,16 @@ SherpaOnnxCreateOnlineQwen3AsrStream(
 SHERPA_ONNX_API void SherpaOnnxDestroyOnlineQwen3AsrStream(
     const SherpaOnnxOnlineQwen3AsrStream *stream);
 
+/** Set an option for an online Qwen3-ASR stream.
+ *
+ * @param stream A pointer to a stream.
+ * @param key The option key, e.g. "max_new_tokens".
+ * @param value The option value, e.g. "32".
+ */
+SHERPA_ONNX_API void SherpaOnnxOnlineQwen3AsrStreamSetOption(
+    const SherpaOnnxOnlineQwen3AsrStream *stream, const char *key,
+    const char *value);
+
 SHERPA_ONNX_API void SherpaOnnxOnlineQwen3AsrAcceptWaveform(
     const SherpaOnnxOnlineQwen3AsrStream *stream, int32_t sampling_rate,
     const float *waveform, int32_t n);

@@ -92,7 +92,7 @@ class AsrService {
         'top_p': 0.8,
         'seed': 42,
         'num_threads': 2,
-        'provider': 'cpu',
+        'provider': provider,
         'debug': true,
         ...buildAudioPipelineConfig(sileroModelPath),
         'endpoint': {

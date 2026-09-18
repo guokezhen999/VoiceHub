@@ -37,4 +37,28 @@ void OnlineQwen3AsrStream::SetResult(const OnlineQwen3AsrResult &result) {
   impl_->SetResult(result);
 }
 
+void OnlineQwen3AsrStream::SetOption(const std::string &key,
+                                     const std::string &value) {
+  impl_->SetOption(key, value);
+}
+
+const std::string &OnlineQwen3AsrStream::GetOption(
+    const std::string &key) const {
+  return impl_->GetOption(key);
+}
+
+bool OnlineQwen3AsrStream::HasOption(const std::string &key) const {
+  return impl_->HasOption(key);
+}
+
+int32_t OnlineQwen3AsrStream::GetOptionInt(const std::string &key,
+                                          int32_t default_value) const {
+  return impl_->GetOptionInt(key, default_value);
+}
+
+float OnlineQwen3AsrStream::GetOptionFloat(const std::string &key,
+                                            float default_value) const {
+  return impl_->GetOptionFloat(key, default_value);
+}
+
 }  // namespace sherpa_onnx

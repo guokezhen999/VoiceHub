@@ -61,6 +61,7 @@ Usage:
   fprintf(stdout, ANSI_CYAN ANSI_BOLD " [Phase 2] Online Qwen3-ASR Stream API & Real-time Runner" ANSI_RESET "\n");
   fprintf(stdout, ANSI_CYAN ANSI_BOLD "==================================================================" ANSI_RESET "\n");
   fprintf(stdout, "Chunk Duration:     " ANSI_YELLOW ANSI_BOLD "%d ms" ANSI_RESET "\n", config.chunk_size_ms);
+  fprintf(stdout, "Max New Tokens:     " ANSI_YELLOW ANSI_BOLD "%d" ANSI_RESET "\n", config.max_new_tokens);
   fprintf(stdout, "Threads:            %d\n", config.num_threads);
   fprintf(stdout, "Provider:           %s\n", config.provider.c_str());
   fprintf(stdout, "------------------------------------------------------------------\n");

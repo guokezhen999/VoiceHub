@@ -34,7 +34,7 @@ struct OnlineQwen3ASRModelConfig {
   int32_t max_total_len = 512;
 
   // Maximum number of new tokens to generate per decode step
-  int32_t max_new_tokens = 25;
+  int32_t max_new_tokens = 32;
 
   // Maximum number of tokens/characters allowed to roll back per step (fixed rollback window)
   int32_t max_rollback_tokens = 3;
@@ -65,7 +65,7 @@ struct OnlineQwen3ASRModelConfig {
                             const std::string &tokenizer,
                             int32_t chunk_size_ms = 2000,
                             int32_t max_total_len = 512,
-                            int32_t max_new_tokens = 25,
+                            int32_t max_new_tokens = 32,
                             int32_t max_rollback_tokens = 3,
                             float temperature = 1e-6f,
                             float top_p = 0.8f,

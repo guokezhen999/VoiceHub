@@ -38,6 +38,12 @@ class OnlineQwen3AsrStream {
   const OnlineQwen3AsrResult &GetResult() const;
   void SetResult(const OnlineQwen3AsrResult &result);
 
+  void SetOption(const std::string &key, const std::string &value);
+  const std::string &GetOption(const std::string &key) const;
+  bool HasOption(const std::string &key) const;
+  int32_t GetOptionInt(const std::string &key, int32_t default_value = 0) const;
+  float GetOptionFloat(const std::string &key, float default_value = 0.0f) const;
+
   Impl *GetImpl() { return impl_.get(); }
   const Impl *GetImpl() const { return impl_.get(); }
 

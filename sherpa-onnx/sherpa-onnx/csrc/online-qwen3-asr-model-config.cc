@@ -37,7 +37,7 @@ void OnlineQwen3ASRModelConfig::Register(ParseOptions *po) {
                "Maximum total sequence length for Qwen3-ASR decoder KV cache");
 
   po->Register("qwen3-asr-max-new-tokens", &max_new_tokens,
-               "Maximum number of new tokens to generate per decode step");
+               "Maximum number of new tokens to generate per decode step (default: 32)");
 
   po->Register("max-rollback-tokens", &max_rollback_tokens,
                "Maximum number of tokens/characters allowed to roll back per step (default: 3)");

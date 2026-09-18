@@ -14,6 +14,8 @@
 #include "onnxruntime_cxx_api.h"
 #include "sherpa-onnx/csrc/online-qwen3-asr-stream.h"
 #include "sherpa-onnx/csrc/resample.h"
+#include <unordered_map>
+#include "sherpa-onnx/csrc/text-utils.h"
 
 namespace sherpa_onnx {
 
@@ -107,6 +109,39 @@ class OnlineQwen3AsrStream::Impl {
   const std::string &GetPrevHypothesis() const { return prev_hypothesis_; }
   void SetPrevHypothesis(const std::string &hyp) { prev_hypothesis_ = hyp; }
 
+  void SetOption(const std::string &key, const std::string &value) {
+    options_[key] = value;
+  }
+
+  bool HasOption(const std::string &key) const {
+    return options_.count(key) != 0;
+  }
+
+  const std::string &GetOption(const std::string &key) const {
+    auto it = options_.find(key);
+    if (it != options_.end()) {
+      return it->second;
+    }
+    static const std::string kEmpty;
+    return kEmpty;
+  }
+
+  int32_t GetOptionInt(const std::string &key, int32_t default_value = 0) const {
+    auto it = options_.find(key);
+    if (it != options_.end()) {
+      return ToIntOrDefault(it->second, default_value);
+    }
+    return default_value;
+  }
+
+  float GetOptionFloat(const std::string &key, float default_value = 0.0f) const {
+    auto it = options_.find(key);
+    if (it != options_.end()) {
+      return ToFloatOrDefault(it->second, default_value);
+    }
+    return default_value;
+  }
+
  private:
   std::vector<std::pair<Ort::Value, Ort::Value>> cache_kv_;
   std::vector<float> audio_buffer_;
@@ -125,6 +160,7 @@ class OnlineQwen3AsrStream::Impl {
 
   OnlineQwen3AsrResult result_;
   std::unique_ptr<LinearResample> resampler_;
+  std::unordered_map<std::string, std::string> options_;
 };
 
 }  // namespace sherpa_onnx

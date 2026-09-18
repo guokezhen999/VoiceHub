@@ -427,10 +427,21 @@ class OnlineQwen3AsrRecognizer::Impl {
       newly_generated_tokens.push_back(next_id);
     }
 
-    const int32_t configured_max_tokens =
-        config_.max_new_tokens > 0 ? config_.max_new_tokens : 25;
+    const int32_t default_max_tokens =
+        config_.max_new_tokens > 0 ? config_.max_new_tokens : 32;
+    int32_t step_max_tokens =
+        impl->GetOptionInt("max_new_tokens", default_max_tokens);
+    if (step_max_tokens <= 0) {
+      step_max_tokens = default_max_tokens;
+    }
+
+    // Ensure we do not overflow KV cache capacity
+    int32_t kv_remaining = model_->GetMaxTotalLen() - cur_decode_pos;
+    if (kv_remaining > 0 && step_max_tokens > kv_remaining) {
+      step_max_tokens = kv_remaining;
+    }
     const size_t max_tokens_this_step =
-        static_cast<size_t>(std::min<int32_t>(configured_max_tokens, 25));
+        static_cast<size_t>(std::max<int32_t>(0, step_max_tokens));
 
     while (next_id != eos_id_ &&
            newly_generated_tokens.size() < max_tokens_this_step) {

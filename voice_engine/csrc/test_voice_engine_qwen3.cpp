@@ -28,7 +28,7 @@ int main() {
   cfg["vad_model"] = "/Users/guokezhen/Desktop/实习-时空壶/VoiceHub/voice_app/assets/silero_vad.onnx";
   cfg["chunk_size_ms"] = 2000;
   cfg["num_threads"] = 2;
-  cfg["provider"] = "cpu";
+  cfg["provider"] = "coreml";
   cfg["debug"] = true;
 
   std::cout << "1. Creating VoiceEngineHandle with Qwen3-ASR config..." << std::endl;

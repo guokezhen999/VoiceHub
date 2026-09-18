@@ -8,6 +8,7 @@
     SherpaOnnxDestroyOnlineQwen3AsrRecognizer;
     SherpaOnnxCreateOnlineQwen3AsrStream;
     SherpaOnnxDestroyOnlineQwen3AsrStream;
+    SherpaOnnxOnlineQwen3AsrStreamSetOption;
     SherpaOnnxOnlineQwen3AsrAcceptWaveform;
     SherpaOnnxOnlineQwen3AsrInputFinished;
     SherpaOnnxIsOnlineQwen3AsrStreamReady;
