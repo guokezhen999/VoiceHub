@@ -238,7 +238,8 @@ class VoiceEngineBridge {
       final finalized = <String>[];
       if (finRaw is List) {
         for (final s in finRaw) {
-          finalized.add(s.toString());
+          final clean = _cleanSpecialTokens(s.toString());
+          if (clean.isNotEmpty) finalized.add(clean);
         }
       }
       final segRaw = j['segments'];
@@ -247,16 +248,23 @@ class VoiceEngineBridge {
         for (final s in segRaw) {
           if (s is Map) {
             segments.add(VoiceEngineSegment(
-              text: (s['text'] ?? '').toString(),
+              text: _cleanSpecialTokens((s['text'] ?? '').toString()),
               start: (s['start'] ?? 0.0).toDouble(),
               end: (s['end'] ?? 0.0).toDouble(),
             ));
           }
         }
       }
+      final partial = _cleanSpecialTokens((j['partial'] ?? '').toString());
+      final confirmed = _cleanSpecialTokens((j['confirmed'] ?? '').toString());
+      final interim = _cleanSpecialTokens((j['interim'] ?? '').toString());
+
       return VoiceEnginePollResult(
         speaking: j['speaking'] == true,
-        partial: (j['partial'] ?? '').toString(),
+        partial: partial,
+        confirmed: confirmed,
+        interim: interim,
+        isRollback: j['is_rollback'] == true,
         finalized: finalized,
         segments: segments,
       );
@@ -284,6 +292,18 @@ class VoiceEngineBridge {
 
   /// Decode any audio file supported by the OS (MP3, AAC, M4A, WAV, etc.)
   /// to 16kHz mono Float32 samples.
+  static String _cleanSpecialTokens(String text) {
+    if (text.isEmpty) return text;
+    return text
+        .replaceAll('<|endoftext|>', '')
+        .replaceAll('<|im_end|>', '')
+        .replaceAll('<|im_start|>', '')
+        .replaceAll('<|audio_end|>', '')
+        .replaceAll('<|audio_pad|>', '')
+        .replaceAll('<asr_text>', '')
+        .trim();
+  }
+
   Float32List? decodeAudioFile(String path) {
     final pathPtr = path.toNativeUtf8();
     final outNPtr = calloc<Int32>();

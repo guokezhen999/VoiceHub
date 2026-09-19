@@ -12,6 +12,19 @@ namespace voice_engine {
 
 static const int32_t kSampleRate = 16000;
 
+static void SanitizeSpecialTokens(std::string& s) {
+  static const std::vector<std::string> kSpecials = {
+      "<|endoftext|>", "<|im_end|>", "<|im_start|>",
+      "<|audio_end|>", "<|audio_pad|>", "<|padding|>", "<asr_text>"
+  };
+  for (const auto& sp : kSpecials) {
+    size_t pos = 0;
+    while ((pos = s.find(sp, pos)) != std::string::npos) {
+      s.erase(pos, sp.length());
+    }
+  }
+}
+
 StreamingAsrPipeline::~StreamingAsrPipeline() { Release(); }
 
 void StreamingAsrPipeline::Release() {
@@ -264,8 +277,11 @@ void StreamingAsrPipeline::AcceptWaveform(const float* samples, int32_t n) {
           if (r) {
             confirmed_ = r->confirmed_text ? r->confirmed_text : "";
             interim_ = r->interim_text ? r->interim_text : "";
+            SanitizeSpecialTokens(confirmed_);
+            SanitizeSpecialTokens(interim_);
             is_rollback_ = (r->is_rollback != 0);
             partial_ = (r->text ? r->text : (confirmed_ + interim_));
+            SanitizeSpecialTokens(partial_);
             SherpaOnnxDestroyOnlineQwen3AsrResult(r);
           }
         }
@@ -285,6 +301,7 @@ void StreamingAsrPipeline::AcceptWaveform(const float* samples, int32_t n) {
         const SherpaOnnxOnlineQwen3AsrResult* r =
             SherpaOnnxGetOnlineQwen3AsrResult(qwen3_recognizer_, qwen3_stream_);
         std::string final_text = (r && r->text) ? r->text : (confirmed_ + interim_);
+        SanitizeSpecialTokens(final_text);
         if (r) SherpaOnnxDestroyOnlineQwen3AsrResult(r);
 
         RecreateOnlineStream();
@@ -474,6 +491,7 @@ void StreamingAsrPipeline::Flush() {
     const SherpaOnnxOnlineQwen3AsrResult* r =
         SherpaOnnxGetOnlineQwen3AsrResult(qwen3_recognizer_, qwen3_stream_);
     std::string final_text = (r && r->text) ? r->text : (confirmed_ + interim_);
+    SanitizeSpecialTokens(final_text);
     if (r) SherpaOnnxDestroyOnlineQwen3AsrResult(r);
 
     while (!SherpaOnnxVoiceActivityDetectorEmpty(vad_)) {

@@ -857,6 +857,17 @@ OfflineRecognitionResult OfflineRecognizerQwen3ASRImpl::GenerateText(
   generated_ids.reserve(static_cast<size_t>(max_new_tokens));
 
   const int64_t eos_id = tokenizer_->GetEosTokenId();
+  const int64_t endoftext_id = tokenizer_->GetTokenId("<|endoftext|>");
+  const int64_t im_end_id = tokenizer_->GetTokenId("<|im_end|>");
+  const int64_t pad_id = tokenizer_->GetTokenId("<|padding|>");
+
+  auto is_eos = [&](int64_t id) {
+    if (id == eos_id) return true;
+    if (endoftext_id >= 0 && id == endoftext_id) return true;
+    if (im_end_id >= 0 && id == im_end_id) return true;
+    if (pad_id >= 0 && id == pad_id) return true;
+    return false;
+  };
 
   auto log_shape = logits.GetTensorTypeAndShapeInfo().GetShape();
   if (log_shape.size() < 3) {
@@ -879,7 +890,7 @@ OfflineRecognitionResult OfflineRecognizerQwen3ASRImpl::GenerateText(
 
   int64_t next_id = SampleTokenFromLogits(logits, last_idx, temperature, top_p);
 
-  if (next_id == eos_id) {
+  if (is_eos(next_id)) {
     if (config_.model_config.debug) {
       float abs_max = TensorAbsMax(logits, 1LL << 20);
       SHERPA_ONNX_LOGE(
@@ -908,7 +919,7 @@ OfflineRecognitionResult OfflineRecognizerQwen3ASRImpl::GenerateText(
     next_id = SampleTokenWithTemperatureAndTopP(row, is_fp16, vocab_size,
                                                 temperature, top_p, eos_id);
 
-    if (next_id == eos_id) {
+    if (is_eos(next_id)) {
       result.text = "";
       return result;
     }
@@ -971,7 +982,7 @@ OfflineRecognitionResult OfflineRecognizerQwen3ASRImpl::GenerateText(
 
     next_id = SampleTokenFromLogits(logits, time_dim2 - 1, temperature, top_p);
 
-    if (next_id == eos_id) {
+    if (is_eos(next_id)) {
       break;
     }
 
@@ -1001,6 +1012,19 @@ OfflineRecognitionResult OfflineRecognizerQwen3ASRImpl::GenerateText(
 
   result.text = tokenizer_->Decode(cleaned_ids);
   RemoveUtf8ReplacementChars(&result.text);
+
+  const std::vector<std::string> special_tokens = {
+      "<|endoftext|>", "<|im_end|>", "<|im_start|>",
+      "<|audio_end|>", "<|audio_pad|>", "<|padding|>", "<asr_text>"
+  };
+  for (const auto &token : special_tokens) {
+    size_t sp = 0;
+    while ((sp = result.text.find(token, sp)) != std::string::npos) {
+      result.text.erase(sp, token.length());
+    }
+  }
+  while (!result.text.empty() && (result.text.front() == ' ' || result.text.front() == '\n' || result.text.front() == '\r')) result.text.erase(result.text.begin());
+  while (!result.text.empty() && (result.text.back() == ' ' || result.text.back() == '\n' || result.text.back() == '\r')) result.text.pop_back();
 
   if (!cleaned_ids.empty()) {
     std::vector<std::string> all_tokens;

@@ -242,6 +242,9 @@ class OnlineQwen3AsrRecognizer::Impl {
     prompt_ids_after_ =
         tokenizer_->Encode("<|audio_end|><|im_end|>\n<|im_start|>assistant\n");
     eos_id_ = tokenizer_->GetEosTokenId();
+    endoftext_id_ = tokenizer_->GetTokenId("<|endoftext|>");
+    im_end_id_ = tokenizer_->GetTokenId("<|im_end|>");
+    pad_id_ = tokenizer_->GetTokenId("<|padding|>");
     asr_text_token_id_ = tokenizer_->GetTokenId("<asr_text>");
   }
 
@@ -423,7 +426,7 @@ class OnlineQwen3AsrRecognizer::Impl {
     int64_t next_id = SampleGreedyToken(logits, -1);
     int32_t cur_decode_pos = start_pos + inc_len;
 
-    if (next_id != eos_id_) {
+    if (!IsEos(next_id)) {
       newly_generated_tokens.push_back(next_id);
     }
 
@@ -443,7 +446,7 @@ class OnlineQwen3AsrRecognizer::Impl {
     const size_t max_tokens_this_step =
         static_cast<size_t>(std::max<int32_t>(0, step_max_tokens));
 
-    while (next_id != eos_id_ &&
+    while (!IsEos(next_id) &&
            newly_generated_tokens.size() < max_tokens_this_step) {
       std::vector<int64_t> one_id{next_id};
       std::array<int64_t, 2> one_shape{1, 1};
@@ -470,7 +473,7 @@ class OnlineQwen3AsrRecognizer::Impl {
                                   one_pos);
 
       next_id = SampleGreedyToken(dec_step_tmp.first, 0);
-      if (next_id == eos_id_) break;
+      if (IsEos(next_id)) break;
       newly_generated_tokens.push_back(next_id);
       cur_decode_pos++;
     }
@@ -522,7 +525,20 @@ class OnlineQwen3AsrRecognizer::Impl {
       auto pos = s.find(p1);
       if (pos != std::string::npos) s = s.substr(pos + p1.size());
       if (s.rfind("language Chinese", 0) == 0) s = s.substr(16);
+
+      const std::vector<std::string> special_tokens = {
+          "<|endoftext|>", "<|im_end|>", "<|im_start|>",
+          "<|audio_end|>", "<|audio_pad|>", "<|padding|>"
+      };
+      for (const auto &token : special_tokens) {
+        size_t sp = 0;
+        while ((sp = s.find(token, sp)) != std::string::npos) {
+          s.erase(sp, token.length());
+        }
+      }
+
       while (!s.empty() && (s.front() == ' ' || s.front() == '\n' || s.front() == '\r')) s.erase(s.begin());
+      while (!s.empty() && (s.back() == ' ' || s.back() == '\n' || s.back() == '\r')) s.pop_back();
     };
     strip_prefix_str(confirmed_str);
     strip_prefix_str(all_str);
@@ -602,7 +618,18 @@ class OnlineQwen3AsrRecognizer::Impl {
   std::vector<int64_t> audio_pad_ids_;
   std::vector<int64_t> prompt_ids_after_;
   int64_t eos_id_ = 151645;
+  int64_t endoftext_id_ = -1;
+  int64_t im_end_id_ = -1;
+  int64_t pad_id_ = -1;
   int64_t asr_text_token_id_ = 151704;
+
+  bool IsEos(int64_t id) const {
+    if (id == eos_id_) return true;
+    if (endoftext_id_ >= 0 && id == endoftext_id_) return true;
+    if (im_end_id_ >= 0 && id == im_end_id_) return true;
+    if (pad_id_ >= 0 && id == pad_id_) return true;
+    return false;
+  }
 };
 
 OnlineQwen3AsrRecognizer::OnlineQwen3AsrRecognizer(
