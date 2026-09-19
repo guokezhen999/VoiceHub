@@ -71,6 +71,7 @@ VoiceHub's robust architecture is built upon several excellent open-source proje
 - **Kaldi-native-fbank** - Audio feature extraction
 
 ### 🚀 Release Versions
+- **v1.0.3**: Added Qwen3-ASR (0.6B) streaming speech recognition engine support with CoreML acceleration and configurable max_new_tokens, enlarged ASR transcript display viewport, and fully updated native libraries for macOS and iOS.
 - **v1.0.2**: SimulST memory optimizations (prompt KV/fbank/encoder release, iOS `n_ctx` tuning), Q4_K_M/Q8 quantized SpeechLLM support, and llama translation KV cache cleanup.
 - **v1.0.1**: ASR Beam Search default, hybrid VAD + Sherpa endpointing, anti-cutoff trailing silence, and chat UI cleanup.
 - **v1.0.0**: Initial release featuring core ASR, TTS, Opus-MT, and LLaMA native integrations, File Translation, and Dual Dialogue mode for macOS and iOS.
@@ -149,6 +150,7 @@ VoiceHub 的强大功能离不开以下优秀的开源项目：
 - **Kaldi-native-fbank** - 音频特征提取库
 
 ### 🚀 Release 版本
+- **v1.0.3**：新增 Qwen3-ASR (0.6B) 流式语音识别引擎支持（包含 CoreML 加速与可配置 max_new_tokens）、大幅加长 ASR 识别结果文本展示框、同步完成 macOS 与 iOS 原生动态库及 xcframework 编译更新。
 - **v1.0.2**：同传内存优化（段落结束立刻释放 fbank/encoder/KV，iOS `n_ctx` 下调防 OOM）、支持 Q4_K_M/Q8 量化 SpeechLLM，以及翻译后立刻释放 llama KV cache。
 - **v1.0.1**：ASR 默认 Beam Search、VAD + Sherpa 双轨断句、尾端防吞字，以及聊天页 UI 精简。
 - **v1.0.0**：首发版本，包含核心 ASR、TTS、Opus-MT 以及 LLaMA 的原生集成，加入了离线文件翻译、双人对话等核心业务场景，完美支持 macOS 及 iOS 平台。

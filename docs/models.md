@@ -45,6 +45,7 @@ Official Transducer Model Repository:
 |---|---|---|---|
 | **Online Transducer** | Streaming | Zipformer Streaming | Outputs results in real-time while recording, low latency, suitable for simultaneous interpretation and streaming voice input |
 | **Offline Transducer** | Non-streaming | Zipformer Non-streaming | Decodes complete audio at once, high accuracy, complete context, suitable for full sentence/paragraph recognition |
+| **Qwen3-ASR (0.6B)** | Streaming (Online) | `sherpa-onnx-qwen3-asr-0.6B-int8` | End-to-end multi-lingual speech foundation model, supports Chinese, English, Cantonese, Japanese, Korean, French, German, Spanish, Russian with high semantic accuracy |
 
 ---
 
@@ -74,6 +75,23 @@ cd models/asr
 
 wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
 tar xvf sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
+```
+
+#### Example 4: Qwen3-ASR Streaming Foundation Model (`sherpa-onnx-qwen3-asr-0.6B-int8`)
+```bash
+cd models/asr
+
+# Place or download Qwen3-ASR model archive
+tar -xvjf sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2
+```
+
+Standard directory structure for Qwen3-ASR (includes `conv_frontend`, `encoder`, `decoder`, and `tokenizer` directory):
+```text
+models/asr/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/
+├── conv_frontend.onnx            # Convolutional frontend feature extractor
+├── encoder.int8.onnx             # Speech encoder ONNX model (int8 quantized)
+├── decoder.int8.onnx             # Text autoregressive decoder ONNX model (int8 quantized)
+└── tokenizer/                    # Tokenizer assets (vocab.json, merges.txt, etc.)
 ```
 
 #### Example 3: Chinese-English Bilingual Non-streaming Transducer Model (`sherpa-onnx-zipformer-zh-en-2023-11-22`)
@@ -281,6 +299,7 @@ ASR 模块由 **sherpa-onnx** 驱动。VoiceHub 目前**仅适配 Transducer 架
 |---|---|---|---|
 | **Online Transducer** | 流式 (Online) | Zipformer Streaming | 边录音边实时输出结果，低延迟，适配同声传译与流式语音输入 |
 | **Offline Transducer** | 非流式 (Offline) | Zipformer Non-streaming | 一次性解码完整音频，准确度高、上下文完整，适配整句/段落识别 |
+| **Qwen3-ASR (0.6B)** | 流式 (Online) | `sherpa-onnx-qwen3-asr-0.6B-int8` | 端到端多语种语音基座大模型，支持中、英、粤、日、韩、法、德、西、俄等多语种高精度流式识别 |
 
 ---
 
@@ -310,6 +329,23 @@ cd models/asr
 
 wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
 tar xvf sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
+```
+
+#### 示例 4: Qwen3-ASR 流式语音基座大模型 (`sherpa-onnx-qwen3-asr-0.6B-int8`)
+```bash
+cd models/asr
+
+# 解压放置 Qwen3-ASR 模型包
+tar -xvjf sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2
+```
+
+Qwen3-ASR 模型标准目录结构（包含 `conv_frontend`, `encoder`, `decoder` 与 `tokenizer` 目录）：
+```text
+models/asr/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/
+├── conv_frontend.onnx            # 卷积前端特征提取模块
+├── encoder.int8.onnx             # 语音编码器 ONNX 模型（int8 量化）
+├── decoder.int8.onnx             # 自回归解码器 ONNX 模型（int8 量化）
+└── tokenizer/                    # 分词器目录（vocab.json, merges.txt 等）
 ```
 
 #### 示例 3: 中英双语非流式 Transducer 模型 (`sherpa-onnx-zipformer-zh-en-2023-11-22`)

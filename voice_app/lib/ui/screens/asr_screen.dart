@@ -624,7 +624,8 @@ class _AsrScreenState extends State<AsrScreen> {
                           if (_asr.isInitialized) ...[
                             TextField(
                               controller: _transcriptController,
-                              maxLines: 8,
+                              minLines: 14,
+                              maxLines: 30,
                               readOnly: true,
                               style: const TextStyle(fontSize: 15, height: 1.4, color: Color(0xFF2D3748)),
                               decoration: InputDecoration(
@@ -646,7 +647,7 @@ class _AsrScreenState extends State<AsrScreen> {
                             ),
                           ] else ...[
                             Container(
-                              height: 120,
+                              height: 260,
                               alignment: Alignment.center,
                               decoration: BoxDecoration(
                                 color: Colors.grey.shade50,
