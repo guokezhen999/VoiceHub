@@ -1,6 +1,7 @@
 #include "llamacpp_ffi.h"
 #include "llamacpp_config.h"
 #include "llamacpp_translator.h"
+#include "llamacpp_asr.h"
 
 #include <mutex>
 #include <string>
@@ -12,6 +13,11 @@
 struct LlamaTranslatorHandle {
     LlamaTranslator translator;
     LlamaConfig config;
+    bool ready = false;
+};
+
+struct LlamaAsrHandle {
+    LlamaAsr asr;
     bool ready = false;
 };
 
@@ -163,4 +169,73 @@ void llamacpp_free_string(const char* str) {
 const char* llamacpp_last_error() {
     std::lock_guard<std::mutex> lock(g_error_mutex);
     return g_last_error.empty() ? nullptr : g_last_error.c_str();
+}
+
+LlamaAsrHandle* llamacpp_create_asr(
+    const char* model_path,
+    const char* mmproj_path,
+    int32_t n_ctx,
+    int32_t n_threads,
+    int32_t n_gpu_layers,
+    int32_t max_tokens) {
+    g_last_error.clear();
+    auto* handle = new LlamaAsrHandle();
+    LlamaAsrConfig config;
+    config.model_path = model_path ? model_path : "";
+    config.mmproj_path = mmproj_path ? mmproj_path : "";
+    config.n_ctx = n_ctx > 0 ? n_ctx : 2048;
+    config.n_threads = n_threads > 0 ? n_threads : 4;
+    config.n_gpu_layers = n_gpu_layers;
+    config.max_tokens = max_tokens > 0 ? max_tokens : 256;
+    if (!handle->asr.Init(config)) {
+        set_error(handle->asr.LastError());
+        delete handle;
+        return nullptr;
+    }
+    handle->ready = true;
+    return handle;
+}
+
+const char* llamacpp_asr_transcribe_pcm(
+    LlamaAsrHandle* handle,
+    const float* samples,
+    int32_t n_samples,
+    int32_t sample_rate) {
+    g_last_error.clear();
+    if (!handle || !handle->ready) {
+        set_error("ASR not initialized");
+        return nullptr;
+    }
+    std::string result = handle->asr.TranscribePcm(
+        samples, n_samples > 0 ? static_cast<size_t>(n_samples) : 0,
+        sample_rate);
+    if (result.empty()) {
+        set_error(handle->asr.LastError());
+        return nullptr;
+    }
+    return str_to_heap(result);
+}
+
+const char* llamacpp_asr_transcribe_file(
+    LlamaAsrHandle* handle,
+    const char* audio_path) {
+    g_last_error.clear();
+    if (!handle || !handle->ready) {
+        set_error("ASR not initialized");
+        return nullptr;
+    }
+    std::string result = handle->asr.TranscribeFile(audio_path ? audio_path : "");
+    if (result.empty()) {
+        set_error(handle->asr.LastError());
+        return nullptr;
+    }
+    return str_to_heap(result);
+}
+
+int32_t llamacpp_asr_is_ready(const LlamaAsrHandle* handle) {
+    return (handle && handle->ready) ? 1 : 0;
+}
+
+void llamacpp_destroy_asr(LlamaAsrHandle* handle) {
+    delete handle;
 }

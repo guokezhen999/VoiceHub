@@ -16,6 +16,7 @@ struct SherpaOnnxOnlineQwen3AsrRecognizer;
 struct SherpaOnnxOnlineQwen3AsrStream;
 struct SherpaOnnxVoiceActivityDetector;
 struct SherpaOnnxCircularBuffer;
+struct LlamaAsrHandle;
 
 namespace voice_engine {
 
@@ -51,6 +52,7 @@ class StreamingAsrPipeline {
   void Release();
   void RecreateOnlineStream();
   std::string GetOnlineText();
+  void DrainGgufSegments();
 
   VoiceEngineConfig config_;
 
@@ -62,6 +64,11 @@ class StreamingAsrPipeline {
   bool IsQwen3() const { return qwen3_recognizer_ != nullptr && qwen3_stream_ != nullptr; }
   const SherpaOnnxVoiceActivityDetector* vad_ = nullptr;
   const SherpaOnnxCircularBuffer* circular_buffer_ = nullptr;
+  LlamaAsrHandle* gguf_asr_ = nullptr;
+  bool IsQwen3Gguf() const { return gguf_asr_ != nullptr; }
+  std::vector<float> gguf_live_samples_;
+  int32_t gguf_samples_since_last_decode_ = 0;
+  void ProcessGgufLiveStream(const float* w, int32_t window);
 
   // Pre-speech sliding window (replayed on first VAD trigger).
   std::vector<std::vector<float>> pre_speech_;

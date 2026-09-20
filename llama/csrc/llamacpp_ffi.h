@@ -12,6 +12,7 @@ extern "C" {
 
 // Opaque handle to a Llama translator instance.
 typedef struct LlamaTranslatorHandle LlamaTranslatorHandle;
+typedef struct LlamaAsrHandle LlamaAsrHandle;
 
 // Callback invoked for each token during streaming translation.
 // partial_text is the cumulative detokenized text generated so far.
@@ -78,6 +79,28 @@ void llamacpp_free_string(const char* str);
 
 // Get the last error message. Returns NULL if no error.
 const char* llamacpp_last_error();
+
+LlamaAsrHandle* llamacpp_create_asr(
+    const char* model_path,
+    const char* mmproj_path,
+    int32_t n_ctx,
+    int32_t n_threads,
+    int32_t n_gpu_layers,
+    int32_t max_tokens);
+
+const char* llamacpp_asr_transcribe_pcm(
+    LlamaAsrHandle* handle,
+    const float* samples,
+    int32_t n_samples,
+    int32_t sample_rate);
+
+const char* llamacpp_asr_transcribe_file(
+    LlamaAsrHandle* handle,
+    const char* audio_path);
+
+int32_t llamacpp_asr_is_ready(const LlamaAsrHandle* handle);
+
+void llamacpp_destroy_asr(LlamaAsrHandle* handle);
 
 #ifdef __cplusplus
 }

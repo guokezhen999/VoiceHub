@@ -27,6 +27,10 @@ else()
     set(GGML_METAL_EMBED_LIBRARY OFF CACHE BOOL "Embed Metal library" FORCE)
 endif()
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static llama" FORCE)
+set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "Disable llama.cpp tools" FORCE)
+set(LLAMA_BUILD_COMMON OFF CACHE BOOL "Disable llama.cpp common" FORCE)
+set(LLAMA_BUILD_MTMD ON CACHE BOOL "Build multimodal library" FORCE)
+set(MTMD_VIDEO OFF CACHE BOOL "Disable video support" FORCE)
 
 add_subdirectory("${LLAMA_CPP_DIR}" _llama_build)
 
@@ -60,12 +64,14 @@ endif()
 set(LLAMACPP_SOURCES
     llamacpp_translator.cpp
     llamacpp_tokenizer.cpp
+    llamacpp_asr.cpp
     llamacpp_ffi.cpp)
 
 set(LLAMACPP_HEADERS
     llamacpp_config.h
     llamacpp_translator.h
     llamacpp_tokenizer.h
+    llamacpp_asr.h
     llamacpp_ffi.h
     llamacpp_bridge.h)
 
@@ -81,9 +87,10 @@ target_include_directories(llamacpp_nmt
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
     PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR}
     PRIVATE "${LLAMA_CPP_DIR}/include"
-    PRIVATE "${LLAMA_CPP_DIR}/src")
+    PRIVATE "${LLAMA_CPP_DIR}/src"
+    PRIVATE "${LLAMA_CPP_DIR}/tools/mtmd")
 
-target_link_libraries(llamacpp_nmt PRIVATE llama)
+target_link_libraries(llamacpp_nmt PRIVATE llama mtmd)
 
 # macOS: set install name so the dylib can be bundled with an app.
 if(APPLE AND LLAMACPP_BUILD_SHARED)
@@ -107,6 +114,12 @@ if(LLAMACPP_BUILD_TEST)
         PRIVATE "${LLAMA_CPP_DIR}/include"
         PRIVATE "${LLAMA_CPP_DIR}/src")
     target_link_libraries(test_llamacpp_inference PRIVATE llamacpp_nmt)
+
+    add_executable(test_qwen3_asr test_qwen3_asr.cpp)
+    target_include_directories(test_qwen3_asr
+        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
+        PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
+    target_link_libraries(test_qwen3_asr PRIVATE llamacpp_nmt)
 endif()
 
 # ---- Installation -----------------------------------------------------------

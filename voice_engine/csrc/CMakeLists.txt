@@ -25,6 +25,27 @@ else()
         "nlohmann/json.hpp not found. Install it: brew install nlohmann-json")
 endif()
 
+# ---- llama.cpp Qwen3-ASR ---------------------------------------------------
+if(NOT LLAMACPP_LIB)
+    find_library(LLAMACPP_LIB
+        NAMES llamacpp_nmt
+        HINTS ${CMAKE_CURRENT_SOURCE_DIR}/../../llama/build
+        NO_CMAKE_FIND_ROOT_PATH)
+endif()
+if(NOT LLAMACPP_INCLUDE_DIR)
+    find_path(LLAMACPP_INCLUDE_DIR
+        NAMES llamacpp_ffi.h
+        HINTS ${CMAKE_CURRENT_SOURCE_DIR}/../../llama/csrc
+        NO_CMAKE_FIND_ROOT_PATH)
+endif()
+if(NOT LLAMACPP_LIB OR NOT LLAMACPP_INCLUDE_DIR)
+    message(FATAL_ERROR "llamacpp_nmt library or headers not found")
+endif()
+add_library(llamacpp_nmt SHARED IMPORTED)
+set_target_properties(llamacpp_nmt PROPERTIES
+    IMPORTED_LOCATION "${LLAMACPP_LIB}"
+    INTERFACE_INCLUDE_DIRECTORIES "${LLAMACPP_INCLUDE_DIR}")
+
 # ---- sherpa-onnx ------------------------------------------------------------
 # macOS: link the prebuilt libsherpa-onnx-c-api.dylib bundled by the
 #        sherpa_onnx Flutter plugin.
@@ -143,9 +164,10 @@ endif()
 
 target_include_directories(voice_engine
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
-    PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR} ${SHERPA_INCLUDE_DIRS})
+    PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR} ${SHERPA_INCLUDE_DIRS}
+            ${LLAMACPP_INCLUDE_DIR})
 
-target_link_libraries(voice_engine PRIVATE ${SHERPA_LINK_LIBS})
+target_link_libraries(voice_engine PRIVATE ${SHERPA_LINK_LIBS} llamacpp_nmt)
 if(APPLE)
     find_library(COREFOUNDATION_FRAMEWORK CoreFoundation REQUIRED)
     find_library(AUDIOTOOLBOX_FRAMEWORK AudioToolbox REQUIRED)

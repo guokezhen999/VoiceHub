@@ -6,6 +6,7 @@
 // build_macos.sh's -DSHERPA_ONNX_INCLUDE_DIR and by CMake's find_path), so we
 // include it directly rather than via the "sherpa-onnx/c-api/" prefix.
 #include "c-api.h"
+#include "llamacpp_ffi.h"
 #include "nlohmann/json.hpp"
 
 namespace voice_engine {
@@ -13,6 +14,10 @@ namespace voice_engine {
 static const int32_t kSampleRate = 16000;
 
 static void SanitizeSpecialTokens(std::string& s) {
+  size_t asr_pos = s.find("<asr_text>");
+  if (asr_pos != std::string::npos) {
+    s = s.substr(asr_pos + 10);
+  }
   static const std::vector<std::string> kSpecials = {
       "<|endoftext|>", "<|im_end|>", "<|im_start|>",
       "<|audio_end|>", "<|audio_pad|>", "<|padding|>", "<asr_text>"
@@ -23,11 +28,18 @@ static void SanitizeSpecialTokens(std::string& s) {
       s.erase(pos, sp.length());
     }
   }
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\n' || s.front() == '\r')) {
+    s.erase(s.begin());
+  }
 }
 
 StreamingAsrPipeline::~StreamingAsrPipeline() { Release(); }
 
 void StreamingAsrPipeline::Release() {
+  if (gguf_asr_) {
+    llamacpp_destroy_asr(gguf_asr_);
+    gguf_asr_ = nullptr;
+  }
   if (qwen3_stream_) {
     SherpaOnnxDestroyOnlineQwen3AsrStream(qwen3_stream_);
     qwen3_stream_ = nullptr;
@@ -131,9 +143,20 @@ bool StreamingAsrPipeline::Init(const VoiceEngineConfig& config) {
     return false;
   }
 
+  bool is_qwen3_gguf = config_.model_type == "qwen3_gguf" ||
+                       (!config_.gguf_model.empty() && !config_.mmproj.empty());
   bool is_qwen3 = (config_.model_type == "qwen3" || config_.model_type == "qwen3_asr" ||
                    !config_.conv_frontend.empty());
-  if (is_qwen3) {
+  if (is_qwen3_gguf) {
+    gguf_asr_ = llamacpp_create_asr(
+        config_.gguf_model.c_str(), config_.mmproj.c_str(), config_.n_ctx,
+        config_.num_threads, config_.n_gpu_layers, config_.max_new_tokens);
+    if (!gguf_asr_) {
+      const char* error = llamacpp_last_error();
+      last_error_ = error ? error : "Failed to create llama.cpp Qwen3-ASR";
+      return false;
+    }
+  } else if (is_qwen3) {
     SherpaOnnxOnlineQwen3AsrConfig cfg;
     std::memset(&cfg, 0, sizeof(cfg));
     cfg.model_config.conv_frontend = config_.conv_frontend.c_str();
@@ -225,6 +248,21 @@ void StreamingAsrPipeline::AcceptWaveform(const float* samples, int32_t n) {
 
   SherpaOnnxCircularBufferPush(circular_buffer_, samples, n);
   const int32_t window = config_.vad_window_size;
+
+  if (IsQwen3Gguf()) {
+    while (SherpaOnnxCircularBufferSize(circular_buffer_) >= window) {
+      const int32_t head = SherpaOnnxCircularBufferHead(circular_buffer_);
+      const float* frame =
+          SherpaOnnxCircularBufferGet(circular_buffer_, head, window);
+      SherpaOnnxCircularBufferPop(circular_buffer_, window);
+      SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad_, frame, window);
+      ProcessGgufLiveStream(frame, window);
+      SherpaOnnxCircularBufferFree(frame);
+      DrainGgufSegments();
+    }
+    speaking_ = SherpaOnnxVoiceActivityDetectorDetected(vad_) != 0;
+    return;
+  }
 
   if (IsQwen3()) {
     while (SherpaOnnxCircularBufferSize(circular_buffer_) >= window) {
@@ -478,9 +516,126 @@ void StreamingAsrPipeline::AcceptWaveform(const float* samples, int32_t n) {
   }
 }
 
+void StreamingAsrPipeline::ProcessGgufLiveStream(const float* w, int32_t window) {
+  if (!vad_ || !gguf_asr_) return;
+  bool detected = (SherpaOnnxVoiceActivityDetectorDetected(vad_) != 0);
+  if (detected) {
+    if (!vad_ever_detected_) {
+      vad_ever_detected_ = true;
+      gguf_live_samples_.clear();
+      gguf_samples_since_last_decode_ = 0;
+      for (const auto& buffered : pre_speech_) {
+        gguf_live_samples_.insert(gguf_live_samples_.end(), buffered.begin(), buffered.end());
+      }
+      pre_speech_.clear();
+      pre_speech_size_ = 0;
+    }
+    gguf_live_samples_.insert(gguf_live_samples_.end(), w, w + window);
+    gguf_samples_since_last_decode_ += window;
+
+    // Decode every ~0.4s (6400 samples) once we have at least 0.5s (8000 samples)
+    const int32_t chunk_samples = config_.chunk_size_ms > 0 ? (config_.chunk_size_ms * kSampleRate / 1000) : 32000;
+    if (gguf_live_samples_.size() >= chunk_samples && gguf_samples_since_last_decode_ >= chunk_samples) {
+      gguf_samples_since_last_decode_ = 0;
+      const char* result = llamacpp_asr_transcribe_pcm(
+          gguf_asr_, gguf_live_samples_.data(), static_cast<int32_t>(gguf_live_samples_.size()), kSampleRate);
+      if (result) {
+        try {
+          nlohmann::json j = nlohmann::json::parse(result);
+          std::string cur_text = j.value("text", "");
+          SanitizeSpecialTokens(cur_text);
+          if (!cur_text.empty()) {
+            size_t common_len = 0;
+            size_t min_len = std::min(partial_.size(), cur_text.size());
+            while (common_len < min_len && partial_[common_len] == cur_text[common_len]) {
+              common_len++;
+            }
+            while (common_len > 0 && (static_cast<unsigned char>(partial_[common_len]) & 0xC0) == 0x80) {
+              common_len--;
+            }
+
+            if (partial_.size() > common_len) {
+              is_rollback_ = true;
+            } else {
+              is_rollback_ = false;
+            }
+
+            if (cur_text.size() > 12) {
+              size_t split_pos = cur_text.size() * 3 / 4;
+              while (split_pos > 0 && (static_cast<unsigned char>(cur_text[split_pos]) & 0xC0) == 0x80) {
+                split_pos--;
+              }
+              confirmed_ = cur_text.substr(0, split_pos);
+              interim_ = cur_text.substr(split_pos);
+            } else {
+              confirmed_.clear();
+              interim_ = cur_text;
+            }
+            partial_ = cur_text;
+          }
+        } catch (...) {}
+        llamacpp_free_string(result);
+      }
+    }
+  } else if (!vad_ever_detected_) {
+    pre_speech_.emplace_back(w, w + window);
+    pre_speech_size_ += window;
+    while (pre_speech_size_ > config_.max_pre_speech_samples) {
+      pre_speech_size_ -= static_cast<int32_t>(pre_speech_.front().size());
+      pre_speech_.erase(pre_speech_.begin());
+    }
+  }
+}
+
+void StreamingAsrPipeline::DrainGgufSegments() {
+  while (!SherpaOnnxVoiceActivityDetectorEmpty(vad_)) {
+    const SherpaOnnxSpeechSegment* segment =
+        SherpaOnnxVoiceActivityDetectorFront(vad_);
+    SherpaOnnxVoiceActivityDetectorPop(vad_);
+    if (!segment) continue;
+
+    const char* result = llamacpp_asr_transcribe_pcm(
+        gguf_asr_, segment->samples, segment->n, kSampleRate);
+    if (result) {
+      try {
+        nlohmann::json json = nlohmann::json::parse(result);
+        std::string text = json.value("text", "");
+        SanitizeSpecialTokens(text);
+        if (!text.empty()) {
+          const double start = segment->start / static_cast<double>(kSampleRate);
+          const double end =
+              (segment->start + segment->n) / static_cast<double>(kSampleRate);
+          finalized_.push_back({text, start, end});
+          partial_.clear();
+          confirmed_.clear();
+          interim_.clear();
+          is_rollback_ = false;
+          gguf_live_samples_.clear();
+          gguf_samples_since_last_decode_ = 0;
+          vad_ever_detected_ = false;
+        }
+      } catch (const std::exception& e) {
+        last_error_ = std::string("Invalid llama.cpp ASR result: ") + e.what();
+      }
+      llamacpp_free_string(result);
+    } else {
+      const char* error = llamacpp_last_error();
+      last_error_ = error ? error : "llama.cpp ASR inference failed";
+    }
+    SherpaOnnxDestroySpeechSegment(segment);
+  }
+}
+
 void StreamingAsrPipeline::Flush() {
   if (!vad_) return;
   SherpaOnnxVoiceActivityDetectorFlush(vad_);
+
+  if (IsQwen3Gguf()) {
+    DrainGgufSegments();
+    speaking_ = false;
+    partial_.clear();
+    return;
+  }
 
   if (IsQwen3()) {
     if (!qwen3_recognizer_ || !qwen3_stream_) return;

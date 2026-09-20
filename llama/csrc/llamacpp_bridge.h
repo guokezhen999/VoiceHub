@@ -7,6 +7,7 @@
 #include "llamacpp_config.h"
 #include "llamacpp_tokenizer.h"
 #include "llamacpp_translator.h"
+#include "llamacpp_asr.h"
 #include "llamacpp_ffi.h"
 
 #endif  // LLAMACPP_BRIDGE_H_

@@ -34,6 +34,12 @@ struct VoiceEngineConfig {
   float top_p = 0.8f;
   int32_t seed = 42;
 
+  // Qwen3 ASR GGUF (llama.cpp)
+  std::string gguf_model;
+  std::string mmproj;
+  int32_t n_ctx = 2048;
+  int32_t n_gpu_layers = -1;
+
   // VAD (silero)
   std::string vad_model;
   float vad_threshold = 0.5f;

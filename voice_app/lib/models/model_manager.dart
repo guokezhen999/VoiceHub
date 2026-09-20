@@ -394,6 +394,42 @@ class ModelInfo {
   String? get asrJoinerPath => _findFile('joiner.onnx') ?? _findFile('joiner.int8.onnx');
   String? get tokensPath => _findFile('tokens.txt');
   String? get convFrontendPath => _findFile('conv_frontend.onnx') ?? _findFile('conv_frontend.int8.onnx');
+  String? get qwen3AsrGgufPath {
+    final dir = Directory(path);
+    if (!dir.existsSync()) return null;
+    try {
+      for (final entity in dir.listSync(recursive: true)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path).toLowerCase();
+        if (name.endsWith('.gguf') &&
+            name.contains('qwen3-asr') &&
+            name.contains('q8_0') &&
+            !name.startsWith('mmproj-')) {
+          return entity.path;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+  String? get qwen3AsrMmprojPath {
+    final dir = Directory(path);
+    if (!dir.existsSync()) return null;
+    try {
+      for (final entity in dir.listSync(recursive: true)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path).toLowerCase();
+        if (name.endsWith('.gguf') &&
+            name.startsWith('mmproj-') &&
+            name.contains('qwen3-asr') &&
+            name.contains('q8_0')) {
+          return entity.path;
+        }
+      }
+    } catch (_) {}
+    return null;
+  }
+  bool get isQwen3AsrGguf =>
+      qwen3AsrGgufPath != null && qwen3AsrMmprojPath != null;
   String? get tokenizerDirPath {
     final dir = Directory(path);
     if (!dir.existsSync()) return null;
@@ -410,11 +446,7 @@ class ModelInfo {
     return null;
   }
 
-  bool get isQwen3Asr =>
-      convFrontendPath != null &&
-      asrEncoderPath != null &&
-      asrDecoderPath != null &&
-      tokenizerDirPath != null;
+  bool get isQwen3Asr => isQwen3AsrGguf;
 
   bool? _isStreamingCache;
   bool get isStreamingASR {

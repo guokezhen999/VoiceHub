@@ -70,6 +70,10 @@ VoiceEngineHandle* voice_engine_create(const char* json_config) {
     cfg.temperature = j.value("temperature", 0.0f);
     cfg.top_p = j.value("top_p", 0.8f);
     cfg.seed = j.value("seed", 42);
+    cfg.gguf_model = j.value("gguf_model", "");
+    cfg.mmproj = j.value("mmproj", "");
+    cfg.n_ctx = j.value("n_ctx", 2048);
+    cfg.n_gpu_layers = j.value("n_gpu_layers", -1);
 
     if (j.contains("vad")) {
       const auto& v = j["vad"];
