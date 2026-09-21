@@ -71,26 +71,11 @@ build_target() {
 mkdir -p "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 
-# Build for simulator (x86_64)
-if [ ! -f build-sim_x86_64/libllamacpp_nmt.dylib ]; then
-  build_target "SIMULATOR64" "sim_x86_64"
-else
-  echo "Skip building for simulator (x86_64)"
-fi
-
-# Build for simulator (arm64)
-if [ ! -f build-sim_arm64/libllamacpp_nmt.dylib ]; then
-  build_target "SIMULATORARM64" "sim_arm64"
-else
-  echo "Skip building for simulator (arm64)"
-fi
-
-# Build for device (arm64)
-if [ ! -f build-os64/libllamacpp_nmt.dylib ]; then
-  build_target "OS64" "os64"
-else
-  echo "Skip building for arm64 device"
-fi
+# Always reconfigure and build every slice. CMake still performs an incremental
+# build, while source/CMake changes are no longer hidden by an existing dylib.
+build_target "SIMULATOR64" "sim_x86_64"
+build_target "SIMULATORARM64" "sim_arm64"
+build_target "OS64" "os64"
 
 # ---- Bundle into xcframework ------------------------------------------------
 

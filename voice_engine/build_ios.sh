@@ -24,6 +24,8 @@ SHERPA_ONNX_DIR="${SCRIPT_DIR}/../sherpa-onnx"
 TOOLCHAIN_FILE="${SHERPA_ONNX_DIR}/toolchains/ios.toolchain.cmake"
 SHERPA_XCFW="${SHERPA_ONNX_DIR}/build-ios/sherpa-onnx.xcframework"
 ORT_XCFW="${SHERPA_ONNX_DIR}/build-ios/ios-onnxruntime/onnxruntime.xcframework"
+LLAMACPP_XCFW="${SCRIPT_DIR}/../llama/build-ios/llamacpp_nmt.xcframework"
+LLAMACPP_INCLUDE_DIR="${SCRIPT_DIR}/../llama/csrc"
 
 if [ ! -f "${TOOLCHAIN_FILE}" ]; then
   echo "ERROR: iOS toolchain not found at ${TOOLCHAIN_FILE}"
@@ -39,6 +41,11 @@ if [ ! -d "${ORT_XCFW}" ]; then
   echo "Build sherpa-onnx for iOS first (it downloads onnxruntime): cd ../sherpa-onnx && ./build-ios.sh"
   exit 1
 fi
+if [ ! -d "${LLAMACPP_XCFW}" ]; then
+  echo "ERROR: llama.cpp iOS xcframework not found at ${LLAMACPP_XCFW}"
+  echo "Build llama for iOS first: cd ../llama && ./build_ios.sh"
+  exit 1
+fi
 
 # ---- Build target ------------------------------------------------------------
 # Args: <toolchain PLATFORM> <build subdir> <xcframework slice>
@@ -52,6 +59,7 @@ build_target() {
   local ort_fw="${ORT_XCFW}/${xcfw_platform}/onnxruntime.framework"
   local ort_inc="${ort_fw}/Headers"
   local ort_lib="${ort_fw}/onnxruntime"
+  local llamacpp_lib="${LLAMACPP_XCFW}/${xcfw_platform}/llamacpp_nmt.framework/llamacpp_nmt"
 
   echo ""
   echo "========================================"
@@ -60,6 +68,7 @@ build_target() {
   echo "sherpa-onnx lib:     ${sherpa_lib}"
   echo "sherpa-onnx include: ${sherpa_inc}"
   echo "onnxruntime lib:     ${ort_lib}"
+  echo "llama.cpp lib:       ${llamacpp_lib}"
 
   cmake "${CSRC_DIR}" \
     -DCMAKE_TOOLCHAIN_FILE="${TOOLCHAIN_FILE}" \
@@ -73,6 +82,8 @@ build_target() {
     -DSHERPA_ONNX_INCLUDE_DIR="${sherpa_inc}" \
     -DONNXRUNTIME_LIB="${ort_lib}" \
     -DONNXRUNTIME_INCLUDE_DIR="${ort_inc}" \
+    -DLLAMACPP_LIB="${llamacpp_lib}" \
+    -DLLAMACPP_INCLUDE_DIR="${LLAMACPP_INCLUDE_DIR}" \
     -DDEPLOYMENT_TARGET=14.0 \
     -B "build-${build_subdir}"
 
@@ -86,26 +97,11 @@ build_target() {
 mkdir -p "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 
-# Build for simulator (x86_64)
-if [ ! -f build-sim_x86_64/libvoice_engine.dylib ]; then
-  build_target "SIMULATOR64" "sim_x86_64" "ios-arm64_x86_64-simulator"
-else
-  echo "Skip building for simulator (x86_64)"
-fi
-
-# Build for simulator (arm64)
-if [ ! -f build-sim_arm64/libvoice_engine.dylib ]; then
-  build_target "SIMULATORARM64" "sim_arm64" "ios-arm64_x86_64-simulator"
-else
-  echo "Skip building for simulator (arm64)"
-fi
-
-# Build for device (arm64)
-if [ ! -f build-os64/libvoice_engine.dylib ]; then
-  build_target "OS64" "os64" "ios-arm64"
-else
-  echo "Skip building for arm64 device"
-fi
+# Always reconfigure and build every slice so changes in voice_engine or its
+# llama.cpp dependency cannot be masked by stale dylibs.
+build_target "SIMULATOR64" "sim_x86_64" "ios-arm64_x86_64-simulator"
+build_target "SIMULATORARM64" "sim_arm64" "ios-arm64_x86_64-simulator"
+build_target "OS64" "os64" "ios-arm64"
 
 # ---- Bundle into xcframework ------------------------------------------------
 
