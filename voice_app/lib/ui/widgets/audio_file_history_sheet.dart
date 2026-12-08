@@ -479,27 +479,7 @@ class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewS
       setState(() {
         _currentPlayingIndex = foundIdx;
       });
-      // Optionally scroll the active bubble into view
-      // if (foundIdx != -1) {
-      //   _scrollToIndex(foundIdx);
-      // }
     }
-  }
-
-  void _scrollToIndex(int index) {
-    if (!_scrollController.hasClients) return;
-    
-    // Approximate bubble height is ~110px. Scroll to the active bubble.
-    final targetOffset = (index * 110.0).clamp(
-      0.0,
-      _scrollController.position.maxScrollExtent,
-    );
-    
-    _scrollController.animateTo(
-      targetOffset,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeInOut,
-    );
   }
 
   Future<void> _playPause() async {

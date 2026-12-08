@@ -117,9 +117,9 @@ If you need to modify the code of a single module and compile it separately, you
 ```bash
 cd sherpa-onnx
 mkdir -p build && cd build
-cmake .. -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=release
-cmake --build . --config release -j$(sysctl -n hw.logicalcpu)
-cmake --install . --config release
+cmake .. -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build . --config Release -j$(sysctl -n hw.logicalcpu)
+cmake --install . --config Release
 
 # Copy the generated dynamic libraries to the macOS Flutter plugin path
 mkdir -p ../flutter/sherpa_onnx_macos/macos/
@@ -130,8 +130,8 @@ cp _deps/onnxruntime-build/lib/libonnxruntime.dylib ../flutter/sherpa_onnx_macos
 #### (2) Compile llama.cpp
 ```bash
 cd llama
-# Ensure the llama.cpp submodule has been cloned correctly (to llama/llama.cpp)
-./build_macos.sh release
+# Note: llama/llama.cpp is vendored directly in this repository (not a git submodule)
+./build_macos.sh Release
 # The build artifacts libllamacpp_nmt.dylib and libomp.dylib will automatically fix @rpath and be copied to:
 # flutter/llamacpp_macos/macos/
 ```
@@ -139,7 +139,7 @@ cd llama
 #### (3) Compile opus_mt
 ```bash
 cd opus_mt
-./build_macos.sh release
+./build_macos.sh Release
 # Automatically/manually copy artifacts to plugin path:
 mkdir -p flutter/opus_mt_macos/macos/
 cp build/libopus_mt.dylib flutter/opus_mt_macos/macos/
@@ -148,7 +148,7 @@ cp build/libopus_mt.dylib flutter/opus_mt_macos/macos/
 #### (4) Compile voice_engine
 ```bash
 cd voice_engine
-./build_macos.sh release
+./build_macos.sh Release
 # Automatically links sherpa-onnx and copies to:
 # flutter/voice_engine_macos/macos/libvoice_engine.dylib
 ```
@@ -156,7 +156,7 @@ cd voice_engine
 #### (5) Compile simulst
 ```bash
 cd simulst
-./build_macos.sh release
+./build_macos.sh Release
 # Automatically compiles and copies to:
 # flutter/simulst_macos/macos/libsimulst.dylib
 ```
@@ -437,9 +437,9 @@ chmod +x scripts/build_macos_all.sh
 ```bash
 cd sherpa-onnx
 mkdir -p build && cd build
-cmake .. -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=release
-cmake --build . --config release -j$(sysctl -n hw.logicalcpu)
-cmake --install . --config release
+cmake .. -DBUILD_SHARED_LIBS=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build . --config Release -j$(sysctl -n hw.logicalcpu)
+cmake --install . --config Release
 
 # 将编译生成的动态库拷贝至 macOS Flutter 插件路径
 mkdir -p ../flutter/sherpa_onnx_macos/macos/
@@ -450,8 +450,8 @@ cp _deps/onnxruntime-build/lib/libonnxruntime.dylib ../flutter/sherpa_onnx_macos
 #### (2) 编译 llama.cpp
 ```bash
 cd llama
-# 确保 llama.cpp 子模块已被正确 clone (至 llama/llama.cpp)
-./build_macos.sh release
+# 注意：llama/llama.cpp 已直接 vendored（内置）在仓库中，并非 git submodule
+./build_macos.sh Release
 # 编译产物 libllamacpp_nmt.dylib 和 libomp.dylib 会自动修复 @rpath 并拷贝至:
 # flutter/llamacpp_macos/macos/
 ```
@@ -459,7 +459,7 @@ cd llama
 #### (3) 编译 opus_mt
 ```bash
 cd opus_mt
-./build_macos.sh release
+./build_macos.sh Release
 # 自动/手动拷贝产物到插件路径:
 mkdir -p flutter/opus_mt_macos/macos/
 cp build/libopus_mt.dylib flutter/opus_mt_macos/macos/
@@ -468,7 +468,7 @@ cp build/libopus_mt.dylib flutter/opus_mt_macos/macos/
 #### (4) 编译 voice_engine
 ```bash
 cd voice_engine
-./build_macos.sh release
+./build_macos.sh Release
 # 自动链接 sherpa-onnx 并拷贝至:
 # flutter/voice_engine_macos/macos/libvoice_engine.dylib
 ```
@@ -476,7 +476,7 @@ cd voice_engine
 #### (5) 编译 simulst
 ```bash
 cd simulst
-./build_macos.sh release
+./build_macos.sh Release
 # 自动编译并拷贝至:
 # flutter/simulst_macos/macos/libsimulst.dylib
 ```

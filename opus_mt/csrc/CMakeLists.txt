@@ -47,12 +47,12 @@ else()
     # Search in common locations.
     # Prefer sherpa-onnx build directories to avoid version conflicts.
     set(ONNX_PATHS
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sherpa-onnx/build/_deps/onnxruntime-src
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sherpa-onnx/build/_deps/onnxruntime-install
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sherpa-onnx/build-android-arm64-v8a/1.27.0
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sherpa-onnx/build-android-arm64-v8a/_deps/onnxruntime-src
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sherpa-onnx/build-swift-macos/_deps/onnxruntime-install
-        ${CMAKE_CURRENT_SOURCE_DIR}/../sherpa-onnx/build-ios/ios-onnxruntime
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../sherpa-onnx/build/_deps/onnxruntime-src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../sherpa-onnx/build/_deps/onnxruntime-install
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../sherpa-onnx/build-android-arm64-v8a/1.27.0
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../sherpa-onnx/build-android-arm64-v8a/_deps/onnxruntime-src
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../sherpa-onnx/build-swift-macos/_deps/onnxruntime-install
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../sherpa-onnx/build-ios/ios-onnxruntime
         /opt/homebrew
         /usr/local)
 

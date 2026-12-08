@@ -2358,7 +2358,7 @@ class _AboutSettingsSheet extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   const Text(
-                    'v1.0.4 (Build 1)',
+                    const String.fromEnvironment('APP_VERSION', defaultValue: 'v1.0.4 (Build 1)'),
                     style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.w500),
                   ),
                   const SizedBox(height: 6),

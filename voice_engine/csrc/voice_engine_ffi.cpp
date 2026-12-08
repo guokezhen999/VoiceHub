@@ -67,7 +67,7 @@ VoiceEngineHandle* voice_engine_create(const char* json_config) {
       cfg.max_active_paths = j.value("max_active_paths", 4);
       cfg.num_threads = j.value("num_threads", 1);
       cfg.provider = j.value("provider", "cpu");
-      cfg.debug = j.value("debug", true);
+      cfg.debug = j.value("debug", false);
 
       // Qwen3 ASR
       cfg.conv_frontend = j.value("conv_frontend", "");

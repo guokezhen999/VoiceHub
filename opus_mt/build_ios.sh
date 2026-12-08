@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build libopus_mt.a for iOS (static library + xcframework).
+# Build libopus_mt for iOS (dynamic framework + xcframework).
 #
 # Prerequisites:
 #   brew install cmake nlohmann-json
@@ -37,7 +37,12 @@ if [ ! -d "${ORT_XCFRAMEWORK}" ]; then
   mkdir -p "${ORT_DIR}"
   pushd "${ORT_DIR}"
   ORT_ZIP="onnxruntime-ios-static-xcframework-${ONNXRUNTIME_VERSION}.zip"
-  wget -c "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v${ONNXRUNTIME_VERSION}/${ORT_ZIP}"
+  ORT_URL="https://github.com/csukuangfj/onnxruntime-libs/releases/download/v${ONNXRUNTIME_VERSION}/${ORT_ZIP}"
+  if command -v wget >/dev/null 2>&1; then
+    wget -c "${ORT_URL}"
+  else
+    curl -fSL -o "${ORT_ZIP}" "${ORT_URL}"
+  fi
   unzip -o "${ORT_ZIP}"
   rm "${ORT_ZIP}"
   mv onnxruntime-ios-static-xcframework-${ONNXRUNTIME_VERSION}/onnxruntime.xcframework .
@@ -88,7 +93,7 @@ build_target() {
     -DOPUS_MT_USE_SENTENCEPIECE=OFF \
     -DONNXRUNTIME_INCLUDE_DIR="${ort_include}" \
     -DONNXRUNTIME_LIB="${ort_lib}" \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+    -DDEPLOYMENT_TARGET=14.0 \
     -B "build-${build_subdir}"
 
   cmake --build "build-${build_subdir}" -j$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4)
@@ -101,26 +106,11 @@ build_target() {
 mkdir -p "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 
-# Build for simulator (x86_64) — only if not already built
-if [ ! -f build-sim_x86_64/libopus_mt.dylib ]; then
-  build_target "SIMULATOR64" "sim_x86_64" "ios-arm64_x86_64-simulator"
-else
-  echo "Skip building for simulator (x86_64)"
-fi
-
-# Build for simulator (arm64)
-if [ ! -f build-sim_arm64/libopus_mt.dylib ]; then
-  build_target "SIMULATORARM64" "sim_arm64" "ios-arm64_x86_64-simulator"
-else
-  echo "Skip building for simulator (arm64)"
-fi
-
-# Build for device (arm64)
-if [ ! -f build-os64/libopus_mt.dylib ]; then
-  build_target "OS64" "os64" "ios-arm64"
-else
-  echo "Skip building for arm64 device"
-fi
+# Always reconfigure and build every slice so source/CMake changes are not
+# masked by stale dylibs.
+build_target "SIMULATOR64" "sim_x86_64" "ios-arm64_x86_64-simulator"
+build_target "SIMULATORARM64" "sim_arm64" "ios-arm64_x86_64-simulator"
+build_target "OS64" "os64" "ios-arm64"
 
 # ---- Bundle into xcframework ------------------------------------------------
 
@@ -153,6 +143,7 @@ rm -rf ios-arm64-simulator ios-x86_64-simulator
 create_framework() {
   local dir="$1"
   local name="$2"
+  local supported_platform="$3"
   pushd "${dir}"
   rm -rf "${name}.framework"
   mkdir "${name}.framework"
@@ -180,7 +171,7 @@ create_framework() {
   <key>CFBundleShortVersionString</key>
   <string>1.0.0</string>
   <key>CFBundleSupportedPlatforms</key>
-  <array><string>iPhoneOS</string></array>
+  <array><string>${supported_platform}</string></array>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleExecutable</key>
@@ -198,8 +189,8 @@ PLIST
   popd
 }
 
-create_framework "ios-arm64" "opus_mt"
-create_framework "ios-arm64_x86_64-simulator" "opus_mt"
+create_framework "ios-arm64" "opus_mt" "iPhoneOS"
+create_framework "ios-arm64_x86_64-simulator" "opus_mt" "iPhoneSimulator"
 
 # Create xcframework
 rm -rf opus_mt.xcframework

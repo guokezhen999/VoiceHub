@@ -1,7 +1,7 @@
 #!/bin/bash
 # ==============================================================================
 # VoiceHub iOS Static & Framework (.xcframework) One-Click Build Script
-# Compiles all C++ modules (sherpa-onnx, llama, opus_mt, voice_engine) for iOS
+# Compiles all C++ modules (sherpa-onnx, llama, opus_mt, voice_engine, simulst) for iOS
 # and bundles xcframeworks into their respective Flutter iOS plugin directories.
 # ==============================================================================
 
@@ -16,19 +16,19 @@ echo "=================================================="
 
 # 1. Build sherpa-onnx for iOS
 echo ""
-echo "---> [1/4] Building sherpa-onnx for iOS..."
+echo "---> [1/5] Building sherpa-onnx for iOS..."
 cd "${ROOT_DIR}/sherpa-onnx"
 ./build-ios.sh
 
 # 2. Build llama for iOS
 echo ""
-echo "---> [2/4] Building llama.cpp for iOS..."
+echo "---> [2/5] Building llama.cpp for iOS..."
 cd "${ROOT_DIR}/llama"
 ./build_ios.sh
 
 # 3. Build opus_mt for iOS
 echo ""
-echo "---> [3/4] Building opus_mt for iOS..."
+echo "---> [3/5] Building opus_mt for iOS..."
 cd "${ROOT_DIR}/opus_mt"
 ./build_ios.sh
 

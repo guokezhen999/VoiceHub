@@ -21,7 +21,7 @@ struct VoiceEngineConfig {
   int32_t max_active_paths = 4;
   int32_t num_threads = 1;
   std::string provider = "cpu";
-  bool debug = true;
+  bool debug = false;
 
   // Qwen3 ASR
   std::string conv_frontend;

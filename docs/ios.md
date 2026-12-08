@@ -62,6 +62,8 @@ The VoiceHub iOS App is composed of the following components:
 
 ```text
 VoiceHub/
+├── scripts/
+│   └── build_ios_all.sh                # One-click build script for all iOS xcframeworks
 ├── voice_app/                          # Main Flutter project
 │   ├── lib/                            # Dart source code
 │   ├── ios/                            # iOS platform code
@@ -69,7 +71,7 @@ VoiceHub/
 │   │   ├── Podfile                     # CocoaPods dependency configuration
 │   │   └── Runner/                     # App entry point & resources
 │   └── pubspec.yaml                    # Flutter dependencies declaration
-├── llama/                              # llama.cpp LLM module
+├── llama/                              # llama.cpp LLM & Qwen3-ASR module (vendored in-repo)
 │   ├── csrc/                           # C++ source code (FFI interface)
 │   ├── build_ios.sh                    # iOS xcframework build script
 │   └── flutter/llamacpp_macos/
@@ -87,6 +89,18 @@ VoiceHub/
 │       │   ├── Classes/                # Force-link registration
 │       │   └── opus_mt.xcframework/
 │       └── lib/                        # Dart FFI bindings
+├── voice_engine/                       # Core voice processing pipeline engine
+│   ├── csrc/                           # C++ source code (FFI interface)
+│   ├── build_ios.sh                    # iOS xcframework build script
+│   └── flutter/voice_engine_macos/
+│       ├── ios/                        # iOS plugin (podspec + xcframework)
+│       └── lib/                        # Dart FFI bindings
+├── simulst/                            # Simultaneous Translation (SimulST) module
+│   ├── csrc/                           # C++ source code (FFI interface)
+│   ├── build_ios.sh                    # iOS xcframework build script
+│   └── flutter/simulst_macos/
+│       ├── ios/                        # iOS plugin (podspec + xcframework)
+│       └── lib/                        # Dart FFI bindings
 └── sherpa-onnx/                        # sherpa-onnx (ASR/TTS, iOS toolchain)
     └── toolchains/
         └── ios.toolchain.cmake         # iOS cross-compilation toolchain
@@ -96,29 +110,40 @@ VoiceHub/
 
 | Component | iOS Support Method | Library Type |
 |------|-------------|--------|
-| **sherpa-onnx** | Flutter Plugin (`sherpa_onnx_ios`) | xcframework |
+| **sherpa-onnx** | Flutter Plugin (`sherpa_onnx_ios`) | `sherpa_onnx.xcframework` |
 | **llama.cpp** | FFI Plugin (`llamacpp_macos`) — The same plugin supports macOS/iOS | `llamacpp_nmt.xcframework` |
 | **opus_mt** | FFI Plugin (`opus_mt_macos`) — The same plugin supports macOS/iOS | `opus_mt.xcframework` |
+| **voice_engine** | FFI Plugin (`voice_engine_macos`) — The same plugin supports macOS/iOS | `voice_engine.xcframework` |
+| **simulst** | FFI Plugin (`simulst_macos`) — The same plugin supports macOS/iOS | `simulst.xcframework` |
 
-> **Note:** Although `llamacpp_macos` and `opus_mt_macos` have `_macos` in their names, they both declare `ios: ffiPlugin: true`, thus they are also used as iOS plugins. On iOS, they are loaded using `DynamicLibrary.open('FrameworkName.framework/FrameworkName')`, and on macOS, they are loaded using `DynamicLibrary.open('lib*.dylib')`.
+> **Note:** Although `llamacpp_macos`, `opus_mt_macos`, `voice_engine_macos`, and `simulst_macos` have `_macos` in their names, they all declare `ios: ffiPlugin: true`, thus they are also used as iOS plugins. On iOS, they are loaded using `DynamicLibrary.open('FrameworkName.framework/FrameworkName')`, and on macOS, they are loaded using `DynamicLibrary.open('lib*.dylib')`.
 
 ---
 
 ## 3. Compiling C++ Native Libraries (xcframework)
 
-If you modify the C++ code in `llama/csrc/`, `opus_mt/csrc/`, or `sherpa-onnx/sherpa-onnx/csrc/`, you need to recompile the iOS xcframework and copy it to the corresponding plugin directory.
+> [!IMPORTANT]
+> `.xcframework` build artifacts are ignored by `.gitignore` and are **not** checked into Git. On a fresh clone (or after modifying C++ source code in `llama/`, `opus_mt/`, `sherpa-onnx/`, `voice_engine/`, or `simulst/`), you must compile the iOS xcframeworks before building the Flutter iOS app.
 
-> **Note:** If you haven't modified the C++ code, you can skip this chapter and use the existing xcframeworks in the repository.
+### One-Click Build for All iOS Native Libraries
+
+VoiceHub provides a root script `scripts/build_ios_all.sh` to build all iOS native libraries in the required dependency order:
+
+```bash
+chmod +x scripts/build_ios_all.sh
+./scripts/build_ios_all.sh
+```
+
+If you only want to compile an individual module, follow the module-specific sections below.
 
 ### 3.1 Compiling llama.cpp
 
-The `llama.cpp` module is used for LLM translation and smart chat, supporting Metal GPU acceleration.
+The `llama.cpp` module is used for LLM translation, smart chat, and Qwen3-ASR, supporting Metal GPU acceleration.
 
 ```bash
 cd llama
 
-# Ensure the llama.cpp submodule is initialized
-git submodule update --init
+# Note: llama/llama.cpp is vendored directly in this repository (not a git submodule)
 
 # Compile iOS xcframework (Device + Simulator)
 ./build_ios.sh
@@ -603,7 +628,11 @@ The initial iOS build requires compiling the Flutter engine and all dependencies
 ```bash
 # ==== Complete Build Workflow ====
 
-# 1. Compile C++ Native Libraries (only needed after modifying C++ code)
+# 1. Compile C++ Native Libraries (required on a fresh clone or after modifying C++ code; .xcframework files are not tracked in git)
+# Recommended one-click build:
+./scripts/build_ios_all.sh
+
+# Or build individual modules manually:
 cd llama && ./build_ios.sh && cd ..
 cd opus_mt && ./build_ios.sh && cd ..
 cd sherpa-onnx && ./build-ios.sh && ./build-ios-shared.sh && cd ..
@@ -613,8 +642,9 @@ PUB_CACHE_DIR="$HOME/.pub-cache/hosted/pub.dev/sherpa_onnx_ios-1.13.4"
 rm -rf "$PUB_CACHE_DIR/ios/sherpa_onnx.xcframework"
 cp -R sherpa-onnx/build-ios-shared/sherpa_onnx.xcframework "$PUB_CACHE_DIR/ios/"
 
-# 1c. If voice_engine or its dependent sherpa-onnx static library is modified
+# 1c. Build voice_engine and simulst (depend on sherpa-onnx / llama)
 cd voice_engine && ./build_ios.sh && cd ..
+cd simulst && ./build_ios.sh && cd ..
 
 # 2. Build the Flutter iOS App
 cd voice_app
@@ -690,6 +720,8 @@ VoiceHub iOS App 由以下组件构成：
 
 ```
 VoiceHub/
+├── scripts/
+│   └── build_ios_all.sh                # iOS 原生 xcframework 一键编译脚本
 ├── voice_app/                          # Flutter 主项目
 │   ├── lib/                            # Dart 源码
 │   ├── ios/                            # iOS 平台代码
@@ -697,7 +729,7 @@ VoiceHub/
 │   │   ├── Podfile                     # CocoaPods 依赖配置
 │   │   └── Runner/                     # App 入口 & 资源
 │   └── pubspec.yaml                    # Flutter 依赖声明
-├── llama/                              # llama.cpp LLM 模块
+├── llama/                              # llama.cpp LLM 与 Qwen3-ASR 模块 (仓库内置 vendored)
 │   ├── csrc/                           # C++ 源码 (FFI 接口)
 │   ├── build_ios.sh                    # iOS xcframework 编译脚本
 │   └── flutter/llamacpp_macos/
@@ -715,6 +747,18 @@ VoiceHub/
 │       │   ├── Classes/                # Force-link 注册
 │       │   └── opus_mt.xcframework/
 │       └── lib/                        # Dart FFI 绑定
+├── voice_engine/                       # 核心语音处理管道引擎
+│   ├── csrc/                           # C++ 源码 (FFI 接口)
+│   ├── build_ios.sh                    # iOS xcframework 编译脚本
+│   └── flutter/voice_engine_macos/
+│       ├── ios/                        # iOS 插件 (podspec + xcframework)
+│       └── lib/                        # Dart FFI 绑定
+├── simulst/                            # 同声传译 (SimulST) 模块
+│   ├── csrc/                           # C++ 源码 (FFI 接口)
+│   ├── build_ios.sh                    # iOS xcframework 编译脚本
+│   └── flutter/simulst_macos/
+│       ├── ios/                        # iOS 插件 (podspec + xcframework)
+│       └── lib/                        # Dart FFI 绑定
 └── sherpa-onnx/                        # sherpa-onnx (ASR/TTS, iOS toolchain)
     └── toolchains/
         └── ios.toolchain.cmake         # iOS 交叉编译工具链
@@ -724,29 +768,40 @@ VoiceHub/
 
 | 组件 | iOS 支持方式 | 库类型 |
 |------|-------------|--------|
-| **sherpa-onnx** | Flutter 插件 (`sherpa_onnx_ios`) | xcframework |
+| **sherpa-onnx** | Flutter 插件 (`sherpa_onnx_ios`) | `sherpa_onnx.xcframework` |
 | **llama.cpp** | FFI 插件 (`llamacpp_macos`) — 同名插件同时支持 macOS/iOS | `llamacpp_nmt.xcframework` |
 | **opus_mt** | FFI 插件 (`opus_mt_macos`) — 同名插件同时支持 macOS/iOS | `opus_mt.xcframework` |
+| **voice_engine** | FFI 插件 (`voice_engine_macos`) — 同名插件同时支持 macOS/iOS | `voice_engine.xcframework` |
+| **simulst** | FFI 插件 (`simulst_macos`) — 同名插件同时支持 macOS/iOS | `simulst.xcframework` |
 
-> **注意：** `llamacpp_macos` 和 `opus_mt_macos` 虽然名字带有 `_macos`，但它们同时声明了 `ios: ffiPlugin: true`，因此也作为 iOS 插件使用。iOS 上使用 `DynamicLibrary.open('FrameworkName.framework/FrameworkName')` 加载，macOS 上使用 `DynamicLibrary.open('lib*.dylib')` 加载。
+> **注意：** `llamacpp_macos`、`opus_mt_macos`、`voice_engine_macos` 和 `simulst_macos` 虽然名字带有 `_macos`，但它们都声明了 `ios: ffiPlugin: true`，因此也作为 iOS 插件使用。iOS 上使用 `DynamicLibrary.open('FrameworkName.framework/FrameworkName')` 加载，macOS 上使用 `DynamicLibrary.open('lib*.dylib')` 加载。
 
 ---
 
 ## 3. 编译 C++ 原生库 (xcframework)
 
-如果你修改了 `llama/csrc/`、`opus_mt/csrc/` 或 `sherpa-onnx/sherpa-onnx/csrc/` 中的 C++ 代码，需要重新编译 iOS xcframework 并拷贝到对应插件目录。
+> [!IMPORTANT]
+> `.xcframework` 编译产物已被 `.gitignore` 忽略，**并未**提交到 Git 仓库中。首次克隆仓库（或修改了 `llama/`、`opus_mt/`、`sherpa-onnx/`、`voice_engine/`、`simulst/` 中的 C++ 代码）时，必须先编译生成 iOS xcframework 后再构建 Flutter iOS App。
 
-> **注意：** 如果你没有修改 C++ 代码，可以直接跳过本章，使用仓库中已有的 xcframework。
+### 一键编译全部 iOS 原生库
+
+VoiceHub 在根目录提供了一键构建脚本 `scripts/build_ios_all.sh`，可按依赖顺序自动编译全部 iOS 原生库：
+
+```bash
+chmod +x scripts/build_ios_all.sh
+./scripts/build_ios_all.sh
+```
+
+如需单独编译某个模块，可参考以下分模块说明。
 
 ### 3.1 编译 llama.cpp
 
-`llama.cpp` 模块用于 LLM 翻译和智能对话，支持 Metal GPU 加速。
+`llama.cpp` 模块用于 LLM 翻译、智能对话与 Qwen3-ASR 语音识别，支持 Metal GPU 加速。
 
 ```bash
 cd llama
 
-# 确保 llama.cpp 子模块已初始化
-git submodule update --init
+# 注意：llama/llama.cpp 已直接 vendored（内置）在仓库中，并非 git submodule
 
 # 编译 iOS xcframework (设备 + 模拟器)
 ./build_ios.sh
@@ -1231,7 +1286,11 @@ iOS 首次构建需要编译 Flutter engine 和所有依赖，预计耗时 5-15 
 ```bash
 # ==== 完整构建流程 ====
 
-# 1. 编译 C++ 原生库 (仅在修改 C++ 代码后需要)
+# 1. 编译 C++ 原生库 (首次克隆或修改 C++ 代码后均需执行；.xcframework 未提交至 Git)
+# 推荐使用一键构建脚本：
+./scripts/build_ios_all.sh
+
+# 或手动分模块编译：
 cd llama && ./build_ios.sh && cd ..
 cd opus_mt && ./build_ios.sh && cd ..
 cd sherpa-onnx && ./build-ios.sh && ./build-ios-shared.sh && cd ..
@@ -1241,8 +1300,9 @@ PUB_CACHE_DIR="$HOME/.pub-cache/hosted/pub.dev/sherpa_onnx_ios-1.13.4"
 rm -rf "$PUB_CACHE_DIR/ios/sherpa_onnx.xcframework"
 cp -R sherpa-onnx/build-ios-shared/sherpa_onnx.xcframework "$PUB_CACHE_DIR/ios/"
 
-# 1c. 如果修改了 voice_engine 或其依赖的 sherpa-onnx 静态库
+# 1c. 编译 voice_engine 与 simulst（依赖 sherpa-onnx / llama）
 cd voice_engine && ./build_ios.sh && cd ..
+cd simulst && ./build_ios.sh && cd ..
 
 # 2. 构建 Flutter iOS App
 cd voice_app

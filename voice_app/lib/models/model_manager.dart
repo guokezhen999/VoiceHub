@@ -8,14 +8,6 @@ import 'package:path_provider/path_provider.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter/foundation.dart';
 
-const List<String> supportedLanguages = [
-  'English',
-  'Chinese',
-  'Cantonese',
-  'Vietnamese',
-  'Japanese',
-];
-
 class LanguageManager {
   static const List<String> defaultLanguages = [
     'English',

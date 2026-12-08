@@ -10,7 +10,6 @@ import 'package:voice_app/ffi/simulst_ffi_bridge.dart';
 import 'package:voice_app/models/model_manager.dart';
 import 'package:voice_app/services/asr_service.dart';
 import 'package:voice_app/utils/utils.dart';
-import 'package:voice_app/services/vad_settings.dart';
 
 /// Streaming simultaneous interpretation via the simulst native pipeline.
 /// Runs in a dedicated background isolate to avoid blocking the Flutter UI thread.

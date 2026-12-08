@@ -187,13 +187,17 @@ endif()
 
 # ---- Test executable (optional) --------------------------------------------
 if(VOICE_ENGINE_BUILD_TEST)
-    add_executable(test_voice_engine test_voice_engine.cpp)
-    target_include_directories(test_voice_engine
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NLOHMANN_JSON_INCLUDE_DIR})
-    target_link_libraries(test_voice_engine PRIVATE voice_engine)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_voice_engine.cpp")
+        add_executable(test_voice_engine test_voice_engine.cpp)
+        target_include_directories(test_voice_engine
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NLOHMANN_JSON_INCLUDE_DIR})
+        target_link_libraries(test_voice_engine PRIVATE voice_engine)
+    endif()
 
-    add_executable(test_voice_engine_qwen3 test_voice_engine_qwen3.cpp)
-    target_include_directories(test_voice_engine_qwen3
-        PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NLOHMANN_JSON_INCLUDE_DIR})
-    target_link_libraries(test_voice_engine_qwen3 PRIVATE voice_engine)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test_voice_engine_qwen3.cpp")
+        add_executable(test_voice_engine_qwen3 test_voice_engine_qwen3.cpp)
+        target_include_directories(test_voice_engine_qwen3
+            PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${NLOHMANN_JSON_INCLUDE_DIR})
+        target_link_libraries(test_voice_engine_qwen3 PRIVATE voice_engine)
+    endif()
 endif()

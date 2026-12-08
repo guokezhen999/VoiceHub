@@ -373,24 +373,6 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
     }
   }
 
-  Float32List _resample(Float32List input, int fromRate, int toRate) {
-    if (fromRate == toRate) return input;
-    final ratio = toRate / fromRate;
-    final numOutputSamples = (input.length * ratio).round();
-    final output = Float32List(numOutputSamples);
-    for (int i = 0; i < numOutputSamples; i++) {
-      final srcIndex = i / ratio;
-      final indexIdx = srcIndex.floor();
-      final fraction = srcIndex - indexIdx;
-      if (indexIdx >= input.length - 1) {
-        output[i] = input[input.length - 1];
-      } else {
-        output[i] = input[indexIdx] * (1.0 - fraction) + input[indexIdx + 1] * fraction;
-      }
-    }
-    return output;
-  }
-
   Future<void> _pickAudioFile() async {
     try {
       final result = await FilePicker.pickFiles(

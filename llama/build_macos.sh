@@ -91,13 +91,6 @@ if [ -f "${DYLIB}" ]; then
 
     cp "${DYLIB}" "${PLUGIN_DIR}/"
 
-    # Copy libomp if needed.
-    OMP_SRC="/opt/homebrew/opt/libomp/lib/libomp.dylib"
-    if [ -f "${OMP_SRC}" ] && [ ! -f "${PLUGIN_DIR}/libomp.dylib" ]; then
-        cp "${OMP_SRC}" "${PLUGIN_DIR}/"
-        echo "Copied libomp.dylib to plugin"
-    fi
-
     echo ""
     echo "Bundled into: ${PLUGIN_DIR}/"
     ls -lh "${PLUGIN_DIR}"/*.dylib

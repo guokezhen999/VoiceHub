@@ -17,7 +17,7 @@ conda create -n opus-onnx python=3.10 -y
 conda activate opus-onnx
 
 # CPU Version (No GPU required for model export/quantization)
-pip install torch "transformers==4.44.2" sentencepiece huggingface_hub onnx onnxruntime
+pip install torch "transformers<4.36" sentencepiece huggingface_hub onnx onnxruntime
 
 # If CUDA acceleration is needed (optional)
 # pip install torch --index-url https://download.pytorch.org/whl/cu118
@@ -120,7 +120,7 @@ conda create -n opus-onnx python=3.10 -y
 conda activate opus-onnx
 
 # CPU 版（模型导出/量化无需 GPU）
-pip install torch "transformers==4.44.2" sentencepiece huggingface_hub onnx onnxruntime
+pip install torch "transformers<4.36" sentencepiece huggingface_hub onnx onnxruntime
 
 # 如果需要 CUDA 加速（可选）
 # pip install torch --index-url https://download.pytorch.org/whl/cu118

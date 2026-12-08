@@ -17,7 +17,7 @@ This document provides a guide for downloading, configuring, and placing the ope
 ```text
 VoiceHub/
 └── models/
-    ├── asr/     # Automatic Speech Recognition models (powered by sherpa-onnx)
+    ├── asr/     # Automatic Speech Recognition models (sherpa-onnx Transducer & llama.cpp Qwen3-ASR GGUF)
     ├── tts/     # Text-to-Speech models (powered by sherpa-onnx)
     ├── mt/      # Machine Translation models (opus-mt ONNX format, please see docs/opus_mt.md)
     └── llm/     # Large Language Models (llama.cpp GGUF format)
@@ -31,7 +31,9 @@ VoiceHub/
 
 ## 2. ASR (Automatic Speech Recognition) Model Configuration
 
-The ASR module is powered by **sherpa-onnx**. VoiceHub currently **only adapts to Transducer architecture models** (i.e., models composed of `encoder.onnx`, `decoder.onnx`, and `joiner.onnx`), which are divided into **Online Transducer (Streaming)** and **Offline Transducer (Non-streaming)** based on usage scenarios.
+The ASR module supports two inference backends:
+1. **sherpa-onnx (Transducer architecture)**: Models composed of `encoder.onnx`, `decoder.onnx`, and `joiner.onnx`, divided into **Online Transducer (Streaming)** and **Offline Transducer (Non-streaming)** based on usage scenarios.
+2. **llama.cpp (Qwen3-ASR)**: End-to-end multilingual speech foundation models in **GGUF** format (main language model `.gguf` + multimodal audio projector `mmproj*.gguf`), supporting 2s chunk streaming with rollback.
 
 Official Transducer Model Repository:
 - 🔗 **Online Transducer**: [sherpa-onnx Online Transducer Models Index](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-transducer/index.html)
@@ -39,13 +41,13 @@ Official Transducer Model Repository:
 
 ---
 
-### 2.1 Transducer Model Selection
+### 2.1 ASR Model Selection
 
 | Model Architecture Type | Recognition Mode | Typical Representative Model | Adaptation Notes & Applicable Scenarios |
 |---|---|---|---|
-| **Online Transducer** | Streaming | Zipformer Streaming | Outputs results in real-time while recording, low latency, suitable for simultaneous interpretation and streaming voice input |
-| **Offline Transducer** | Non-streaming | Zipformer Non-streaming | Decodes complete audio at once, high accuracy, complete context, suitable for full sentence/paragraph recognition |
-| **Qwen3-ASR (0.6B)** | Streaming (Online) | `sherpa-onnx-qwen3-asr-0.6B-int8` | End-to-end multi-lingual speech foundation model, supports Chinese, English, Cantonese, Japanese, Korean, French, German, Spanish, Russian with high semantic accuracy |
+| **Online Transducer** | Streaming | Zipformer Streaming | Powered by `sherpa-onnx`; outputs results in real-time while recording, low latency, suitable for simultaneous interpretation and streaming voice input |
+| **Offline Transducer** | Non-streaming | Zipformer Non-streaming | Powered by `sherpa-onnx`; decodes complete audio at once, high accuracy, complete context, suitable for full sentence/paragraph recognition |
+| **Qwen3-ASR (0.6B)** | Streaming (2s Chunk + Rollback) | `Qwen3-ASR-0.6B` (GGUF + `mmproj`) | Powered by `llama.cpp`; end-to-end multilingual speech foundation model supporting Chinese, English, Cantonese, Japanese, Korean, French, German, Spanish, Russian with high semantic accuracy |
 
 ---
 
@@ -77,29 +79,28 @@ wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-o
 tar xvf sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
 ```
 
-#### Example 4: Qwen3-ASR Streaming Foundation Model (`sherpa-onnx-qwen3-asr-0.6B-int8`)
-```bash
-cd models/asr
-
-# Place or download Qwen3-ASR model archive
-tar -xvjf sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2
-```
-
-Standard directory structure for Qwen3-ASR (includes `conv_frontend`, `encoder`, `decoder`, and `tokenizer` directory):
-```text
-models/asr/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/
-├── conv_frontend.onnx            # Convolutional frontend feature extractor
-├── encoder.int8.onnx             # Speech encoder ONNX model (int8 quantized)
-├── decoder.int8.onnx             # Text autoregressive decoder ONNX model (int8 quantized)
-└── tokenizer/                    # Tokenizer assets (vocab.json, merges.txt, etc.)
-```
-
 #### Example 3: Chinese-English Bilingual Non-streaming Transducer Model (`sherpa-onnx-zipformer-zh-en-2023-11-22`)
 ```bash
 cd models/asr
 
 wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-zipformer-zh-en-2023-11-22.tar.bz2
 tar xvf sherpa-onnx-zipformer-zh-en-2023-11-22.tar.bz2
+```
+
+#### Example 4: Qwen3-ASR Streaming Foundation Model (GGUF + `mmproj` via `llama.cpp`)
+```bash
+mkdir -p models/asr/qwen3-asr-0.6B
+cd models/asr/qwen3-asr-0.6B
+
+# Place the downloaded Qwen3-ASR GGUF model and audio mmproj projector in the same directory
+# (or package both files into a .zip / .tar.bz2 archive for in-app import on iOS)
+```
+
+Standard directory structure for Qwen3-ASR (powered by `llama.cpp`, requires both the LLM `.gguf` and audio projector `mmproj` `.gguf`):
+```text
+models/asr/qwen3-asr-0.6B/
+├── Qwen3-ASR-0.6B-Q8_0.gguf      # Main decoder LLM weights (GGUF, e.g. Q4_K_M / Q8_0)
+└── mmproj-Qwen3-ASR-0.6B-f16.gguf # Audio encoder & multimodal projector (GGUF)
 ```
 
 ---
@@ -271,7 +272,7 @@ curl -L -o hy-mt2-1.8b-q4_k_m.gguf \
 ```text
 VoiceHub/
 └── models/
-    ├── asr/     # 语音识别模型 (sherpa-onnx 驱动)
+    ├── asr/     # 语音识别模型 (sherpa-onnx Transducer 与 llama.cpp Qwen3-ASR GGUF)
     ├── tts/     # 语音合成模型 (sherpa-onnx 驱动)
     ├── mt/      # 机器翻译模型 (opus-mt ONNX 格式，须见 docs/opus_mt.md)
     └── llm/     # 大语言模型 (llama.cpp GGUF 格式)
@@ -285,7 +286,9 @@ VoiceHub/
 
 ## 2. ASR (语音识别) 模型配置
 
-ASR 模块由 **sherpa-onnx** 驱动。VoiceHub 目前**仅适配 Transducer 架构模型**（即由 `encoder.onnx`, `decoder.onnx`, `joiner.onnx` 组成的模型），按使用场景分为**流式 Transducer（Online Transducer）**与**非流式 Transducer（Offline Transducer）**两种类型。
+ASR 模块支持两种推理后端：
+1. **sherpa-onnx（Transducer 架构）**：由 `encoder.onnx`、`decoder.onnx`、`joiner.onnx` 组成的模型，按使用场景分为**流式 Transducer（Online Transducer）**与**非流式 Transducer（Offline Transducer）**两种类型。
+2. **llama.cpp（Qwen3-ASR）**：采用 **GGUF** 格式的端到端多语种语音基座大模型（主解码模型 `.gguf` + 音频多模态投影权重 `mmproj*.gguf`），支持 2 秒分块流式识别与回退（rollback）。
 
 官方 Transducer 模型库：
 - 🔗 **Online Transducer (流式)**：[sherpa-onnx Online Transducer Models Index](https://k2-fsa.github.io/sherpa/onnx/pretrained_models/online-transducer/index.html)
@@ -293,13 +296,13 @@ ASR 模块由 **sherpa-onnx** 驱动。VoiceHub 目前**仅适配 Transducer 架
 
 ---
 
-### 2.1 Transducer 模型选型
+### 2.1 ASR 模型选型
 
 | 模型架构类型 | 识别模式 | 典型代表模型 | 适配说明与适用场景 |
 |---|---|---|---|
-| **Online Transducer** | 流式 (Online) | Zipformer Streaming | 边录音边实时输出结果，低延迟，适配同声传译与流式语音输入 |
-| **Offline Transducer** | 非流式 (Offline) | Zipformer Non-streaming | 一次性解码完整音频，准确度高、上下文完整，适配整句/段落识别 |
-| **Qwen3-ASR (0.6B)** | 流式 (Online) | `sherpa-onnx-qwen3-asr-0.6B-int8` | 端到端多语种语音基座大模型，支持中、英、粤、日、韩、法、德、西、俄等多语种高精度流式识别 |
+| **Online Transducer** | 流式 (Online) | Zipformer Streaming | 基于 `sherpa-onnx`；边录音边实时输出结果，低延迟，适配同声传译与流式语音输入 |
+| **Offline Transducer** | 非流式 (Offline) | Zipformer Non-streaming | 基于 `sherpa-onnx`；一次性解码完整音频，准确度高、上下文完整，适配整句/段落识别 |
+| **Qwen3-ASR (0.6B)** | 流式 (2s 分块 + 回退) | `Qwen3-ASR-0.6B` (GGUF + `mmproj`) | 基于 `llama.cpp`；端到端多语种语音基座大模型，支持中、英、粤、日、韩、法、德、西、俄等多语种高精度流式识别 |
 
 ---
 
@@ -331,29 +334,28 @@ wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-o
 tar xvf sherpa-onnx-streaming-zipformer-en-2023-06-26.tar.bz2
 ```
 
-#### 示例 4: Qwen3-ASR 流式语音基座大模型 (`sherpa-onnx-qwen3-asr-0.6B-int8`)
-```bash
-cd models/asr
-
-# 解压放置 Qwen3-ASR 模型包
-tar -xvjf sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2
-```
-
-Qwen3-ASR 模型标准目录结构（包含 `conv_frontend`, `encoder`, `decoder` 与 `tokenizer` 目录）：
-```text
-models/asr/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/
-├── conv_frontend.onnx            # 卷积前端特征提取模块
-├── encoder.int8.onnx             # 语音编码器 ONNX 模型（int8 量化）
-├── decoder.int8.onnx             # 自回归解码器 ONNX 模型（int8 量化）
-└── tokenizer/                    # 分词器目录（vocab.json, merges.txt 等）
-```
-
 #### 示例 3: 中英双语非流式 Transducer 模型 (`sherpa-onnx-zipformer-zh-en-2023-11-22`)
 ```bash
 cd models/asr
 
 wget https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-zipformer-zh-en-2023-11-22.tar.bz2
 tar xvf sherpa-onnx-zipformer-zh-en-2023-11-22.tar.bz2
+```
+
+#### 示例 4: Qwen3-ASR 流式语音基座大模型 (`llama.cpp` GGUF + `mmproj`)
+```bash
+mkdir -p models/asr/qwen3-asr-0.6B
+cd models/asr/qwen3-asr-0.6B
+
+# 将下载的 Qwen3-ASR 主模型 GGUF 与音频 mmproj 投影文件置于同一目录
+# （在 iOS 上可将两者打包为 .zip / .tar.bz2 压缩包后在 App 内导入）
+```
+
+Qwen3-ASR 模型标准目录结构（基于 `llama.cpp` 推理，需包含主模型 `.gguf` 与音频投影 `mmproj` `.gguf`）：
+```text
+models/asr/qwen3-asr-0.6B/
+├── Qwen3-ASR-0.6B-Q8_0.gguf      # 主解码器 LLM 权重（GGUF 格式，如 Q4_K_M / Q8_0）
+└── mmproj-Qwen3-ASR-0.6B-f16.gguf # 音频编码器与多模态投影权重（GGUF 格式）
 ```
 
 ---

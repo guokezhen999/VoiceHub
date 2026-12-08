@@ -134,6 +134,7 @@ rm -rf ios-arm64-simulator ios-x86_64-simulator
 create_framework() {
   local dir="$1"
   local name="$2"
+  local supported_platform="$3"
   pushd "${dir}"
   rm -rf "${name}.framework"
   mkdir "${name}.framework"
@@ -161,7 +162,7 @@ create_framework() {
   <key>CFBundleShortVersionString</key>
   <string>1.0.0</string>
   <key>CFBundleSupportedPlatforms</key>
-  <array><string>iPhoneOS</string></array>
+  <array><string>${supported_platform}</string></array>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleExecutable</key>
@@ -179,8 +180,8 @@ PLIST
   popd
 }
 
-create_framework "ios-arm64" "voice_engine"
-create_framework "ios-arm64_x86_64-simulator" "voice_engine"
+create_framework "ios-arm64" "voice_engine" "iPhoneOS"
+create_framework "ios-arm64_x86_64-simulator" "voice_engine" "iPhoneSimulator"
 
 # Create xcframework
 rm -rf voice_engine.xcframework

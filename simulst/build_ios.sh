@@ -66,6 +66,7 @@ build_target() {
     -DCMAKE_BUILD_TYPE=Release \
     -DSIMULST_BUILD_SHARED=ON \
     -DSIMULST_BUILD_TEST=OFF \
+    -DGGML_OPENMP=OFF \
     -DSHERPA_ONNX_LIB="${sherpa_lib}" \
     -DSHERPA_ONNX_INCLUDE_DIR="${sherpa_inc}" \
     -DONNXRUNTIME_LIB="${ort_lib}" \
@@ -83,26 +84,11 @@ build_target() {
 mkdir -p "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 
-# Build for simulator (x86_64)
-if [ ! -f build-sim_x86_64/libsimulst.dylib ]; then
-  build_target "SIMULATOR64" "sim_x86_64" "ios-arm64_x86_64-simulator"
-else
-  echo "Skip building for simulator (x86_64)"
-fi
-
-# Build for simulator (arm64)
-if [ ! -f build-sim_arm64/libsimulst.dylib ]; then
-  build_target "SIMULATORARM64" "sim_arm64" "ios-arm64_x86_64-simulator"
-else
-  echo "Skip building for simulator (arm64)"
-fi
-
-# Build for device (arm64)
-if [ ! -f build-os64/libsimulst.dylib ]; then
-  build_target "OS64" "os64" "ios-arm64"
-else
-  echo "Skip building for arm64 device"
-fi
+# Always reconfigure and build every slice so source/CMake changes are not
+# masked by stale dylibs.
+build_target "SIMULATOR64" "sim_x86_64" "ios-arm64_x86_64-simulator"
+build_target "SIMULATORARM64" "sim_arm64" "ios-arm64_x86_64-simulator"
+build_target "OS64" "os64" "ios-arm64"
 
 # ---- Bundle into xcframework ------------------------------------------------
 
@@ -135,6 +121,7 @@ rm -rf ios-arm64-simulator ios-x86_64-simulator
 create_framework() {
   local dir="$1"
   local name="$2"
+  local supported_platform="$3"
   pushd "${dir}"
   rm -rf "${name}.framework"
   mkdir "${name}.framework"
@@ -162,7 +149,7 @@ create_framework() {
   <key>CFBundleShortVersionString</key>
   <string>1.0.0</string>
   <key>CFBundleSupportedPlatforms</key>
-  <array><string>iPhoneOS</string></array>
+  <array><string>${supported_platform}</string></array>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleExecutable</key>
@@ -180,8 +167,8 @@ PLIST
   popd
 }
 
-create_framework "ios-arm64" "simulst"
-create_framework "ios-arm64_x86_64-simulator" "simulst"
+create_framework "ios-arm64" "simulst" "iPhoneOS"
+create_framework "ios-arm64_x86_64-simulator" "simulst" "iPhoneSimulator"
 
 # Create xcframework
 rm -rf simulst.xcframework

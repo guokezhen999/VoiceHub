@@ -9,7 +9,12 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-BUILD_TYPE="${1:-release}"
+RAW_BUILD_TYPE="${1:-Release}"
+case "${RAW_BUILD_TYPE}" in
+  release|Release) BUILD_TYPE="Release" ;;
+  debug|Debug) BUILD_TYPE="Debug" ;;
+  *) BUILD_TYPE="${RAW_BUILD_TYPE}" ;;
+esac
 
 echo "=================================================="
 echo "Building all VoiceHub macOS Native Libraries"

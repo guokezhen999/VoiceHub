@@ -26,12 +26,33 @@ int main(int argc, char** argv) {
     gpu_layers = std::atoi(argv[1]);
   }
 
+  auto get_env_str = [](const char* name, const std::string& fallback) -> std::string {
+    if (const char* val = std::getenv(name); val && val[0] != '\0') {
+      return std::string(val);
+    }
+    return fallback;
+  };
+
+  const std::string root_dir = get_env_str("VOICEHUB_ROOT", ".");
+  const std::string gguf_model = (argc > 3)
+      ? argv[3]
+      : get_env_str("ASR_GGUF_MODEL",
+                    root_dir + "/models/asr/qwen3-asr-0.6B-gguf-q8_0/Qwen3-ASR-0.6B-Q8_0.gguf");
+  const std::string mmproj = (argc > 4)
+      ? argv[4]
+      : get_env_str("ASR_MMPROJ",
+                    root_dir + "/models/asr/qwen3-asr-0.6B-gguf-q8_0/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf");
+  const std::string vad_model = (argc > 5)
+      ? argv[5]
+      : get_env_str("ASR_VAD_MODEL",
+                    root_dir + "/voice_app/assets/silero_vad.onnx");
+
   nlohmann::json cfg;
   cfg["mode"] = "online";
   cfg["model_type"] = "qwen3_gguf";
-  cfg["gguf_model"] = "/Users/guokezhen/Desktop/实习-时空壶/VoiceHub/models/asr/qwen3-asr-0.6B-gguf-q8_0/Qwen3-ASR-0.6B-Q8_0.gguf";
-  cfg["mmproj"] = "/Users/guokezhen/Desktop/实习-时空壶/VoiceHub/models/asr/qwen3-asr-0.6B-gguf-q8_0/mmproj-Qwen3-ASR-0.6B-Q8_0.gguf";
-  cfg["vad_model"] = "/Users/guokezhen/Desktop/实习-时空壶/VoiceHub/voice_app/assets/silero_vad.onnx";
+  cfg["gguf_model"] = gguf_model;
+  cfg["mmproj"] = mmproj;
+  cfg["vad_model"] = vad_model;
   cfg["n_ctx"] = 2048;
   cfg["max_new_tokens"] = 128;
   cfg["num_threads"] = 4;
@@ -49,7 +70,10 @@ int main(int argc, char** argv) {
   float create_s = std::chrono::duration_cast<std::chrono::milliseconds>(end_create - start_create).count() / 1000.0f;
   std::cout << ANSI_GREEN << "✓ Engine created in " << create_s << " s" << ANSI_RESET << std::endl << std::endl;
 
-  std::string wav_path = (argc > 2) ? argv[2] : "/Users/guokezhen/Desktop/实习-时空壶/VoiceHub/models/asr/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/test_wavs/raokouling.wav";
+  std::string wav_path = (argc > 2)
+      ? argv[2]
+      : get_env_str("ASR_TEST_WAV",
+                    root_dir + "/models/asr/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/test_wavs/raokouling.wav");
   cfg["chunk_size_ms"] = 2000;
   std::cout << "2. Decoding audio file: " << wav_path << std::endl;
   int32_t num_samples = 0;

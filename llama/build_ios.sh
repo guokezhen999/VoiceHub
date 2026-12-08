@@ -1,12 +1,12 @@
 #!/bin/bash
-# Build libllamacpp_nmt.a for iOS (static library + xcframework).
+# Build libllamacpp_nmt for iOS (dynamic framework + xcframework).
 #
 # Prerequisites:
 #   brew install cmake nlohmann-json
 #   llama.cpp submodule must be initialized
 #
 # Key differences from macOS build:
-#   - Static library (iOS doesn't support dylibs)
+#   - Dynamic framework bundled in an xcframework (LLAMACPP_BUILD_SHARED=ON)
 #   - OpenMP disabled (libomp not available on iOS; Accelerate used instead)
 #   - Metal GPU enabled (iOS fully supports Metal)
 #   - Metal shaders embedded in the binary (GGML_METAL_EMBED_LIBRARY=ON)
@@ -108,6 +108,7 @@ rm -rf ios-arm64-simulator ios-x86_64-simulator
 create_framework() {
   local dir="$1"
   local name="$2"
+  local supported_platform="$3"
   pushd "${dir}"
   rm -rf "${name}.framework"
   mkdir "${name}.framework"
@@ -135,7 +136,7 @@ create_framework() {
   <key>CFBundleShortVersionString</key>
   <string>1.0.0</string>
   <key>CFBundleSupportedPlatforms</key>
-  <array><string>iPhoneOS</string></array>
+  <array><string>${supported_platform}</string></array>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleExecutable</key>
@@ -153,8 +154,8 @@ PLIST
   popd
 }
 
-create_framework "ios-arm64" "llamacpp_nmt"
-create_framework "ios-arm64_x86_64-simulator" "llamacpp_nmt"
+create_framework "ios-arm64" "llamacpp_nmt" "iPhoneOS"
+create_framework "ios-arm64_x86_64-simulator" "llamacpp_nmt" "iPhoneSimulator"
 
 # Create xcframework
 rm -rf llamacpp_nmt.xcframework

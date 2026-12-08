@@ -45,8 +45,10 @@ post_install do |installer|
     brew_rsync = ['/opt/homebrew/bin/rsync', '/usr/local/bin/rsync'].find { |path| File.exist?(path) }
     if brew_rsync
       content = File.read(frameworks_script)
-      content.gsub!(%r{(?<!#{brew_rsync} )rsync }, "#{brew_rsync} ")
-      File.write(frameworks_script, content)
+      unless content.include?(brew_rsync)
+        content.gsub!(/(?<![\/\w.-])rsync /, "#{brew_rsync} ")
+        File.write(frameworks_script, content)
+      end
     end
   end
 end

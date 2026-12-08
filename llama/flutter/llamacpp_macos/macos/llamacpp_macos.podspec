@@ -7,6 +7,7 @@ Pod::Spec.new do |s|
   s.author           = { 'VoiceHub' => '' }
   s.source           = { :path => '.' }
   s.platform         = :osx, '10.15'
+  s.dependency       'FlutterMacOS'
   s.vendored_libraries = '*.dylib'
 
   s.pod_target_xcconfig = {

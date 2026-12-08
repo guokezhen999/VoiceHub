@@ -38,7 +38,6 @@ VoiceHub is a powerful cross-platform Flutter application providing dedicated **
 - 🔒 **Privacy First**: Fully on-device data processing, requiring no internet connection.
 
 #### 📸 App Previews
-> *Note: Replace the placeholders below with actual application screenshots.*
 
 | Main Screen | Cascade Translation | Dual Dialogue |
 |:---:|:---:|:---:|
@@ -50,7 +49,7 @@ VoiceHub is a powerful cross-platform Flutter application providing dedicated **
 
 ### 🧠 Model Support
 VoiceHub provides extensive support for various open-source models:
-- **ASR (Speech Recognition)**: Supports `transducer` architecture models released by `sherpa-onnx`.
+- **ASR (Speech Recognition)**: Supports `transducer` architecture models released by `sherpa-onnx` (Online/Offline) as well as **Qwen3-ASR** (`gguf` + `mmproj` via `llama.cpp`).
 - **TTS (Text-to-Speech)**: Supports `vits` architecture models released by `sherpa-onnx`.
 - **NMT (Small Translation Models)**: Requires exporting `opus_mt` models to ONNX format.
 - **LLM (Large Language Models)**: Supports open-source LLMs in the `gguf` format. We highly recommend using the **hy-mt2-1.8B** model for translation tasks.
@@ -71,6 +70,7 @@ VoiceHub's robust architecture is built upon several excellent open-source proje
 - **Kaldi-native-fbank** - Audio feature extraction
 
 ### 🚀 Release Versions
+- **v1.0.4**: macOS v1.0.4 packaging, iOS build refresh, and migrated Qwen3-ASR to `llama.cpp` with 2s chunk streaming and rollback (replacing the ONNX backend).
 - **v1.0.3**: Added Qwen3-ASR (0.6B) streaming speech recognition engine support with CoreML acceleration and configurable max_new_tokens, enlarged ASR transcript display viewport, and fully updated native libraries for macOS and iOS.
 - **v1.0.2**: SimulST memory optimizations (prompt KV/fbank/encoder release, iOS `n_ctx` tuning), Q4_K_M/Q8 quantized SpeechLLM support, and llama translation KV cache cleanup.
 - **v1.0.1**: ASR Beam Search default, hybrid VAD + Sherpa endpointing, anti-cutoff trailing silence, and chat UI cleanup.
@@ -117,7 +117,6 @@ VoiceHub 是一款强大的跨平台 Flutter 应用，目前已提供原生的 *
 - 🔒 **隐私优先**：完全在端侧本地处理数据，无需连接网络。
 
 #### 📸 界面预览
-> *注：请将下方的占位图替换为实际的应用截图。*
 
 | 主界面 | 级联翻译 | 双人对话 |
 |:---:|:---:|:---:|
@@ -129,7 +128,7 @@ VoiceHub 是一款强大的跨平台 Flutter 应用，目前已提供原生的 *
 
 ### 🧠 模型支持
 VoiceHub 为多种开源模型提供深度的本地推理支持：
-- **ASR (语音识别)**：支持由 `sherpa-onnx` 发布的 `transducer` 架构模型。
+- **ASR (语音识别)**：支持由 `sherpa-onnx` 发布的 `transducer` 架构模型（流式 / 非流式），以及基于 `llama.cpp` 推理的 **Qwen3-ASR**（`gguf` + `mmproj`）。
 - **TTS (语音合成)**：支持由 `sherpa-onnx` 发布的 `vits` 架构模型。
 - **小模型翻译 (NMT)**：需要将 `opus_mt` 模型导出为 ONNX 格式后使用。
 - **LLM (大语言模型)**：支持使用 `gguf` 格式的开源大模型。针对翻译场景，强烈推荐使用腾讯的 **hy-mt2-1.8B** 翻译大模型。
@@ -150,6 +149,7 @@ VoiceHub 的强大功能离不开以下优秀的开源项目：
 - **Kaldi-native-fbank** - 音频特征提取库
 
 ### 🚀 Release 版本
+- **v1.0.4**：完成 macOS v1.0.4 应用打包与 iOS 构建刷新，并将 Qwen3-ASR 迁移至 `llama.cpp` 推理后端，采用 2 秒分块流式识别与回退（rollback）机制替代原有 ONNX 实现。
 - **v1.0.3**：新增 Qwen3-ASR (0.6B) 流式语音识别引擎支持（包含 CoreML 加速与可配置 max_new_tokens）、大幅加长 ASR 识别结果文本展示框、同步完成 macOS 与 iOS 原生动态库及 xcframework 编译更新。
 - **v1.0.2**：同传内存优化（段落结束立刻释放 fbank/encoder/KV，iOS `n_ctx` 下调防 OOM）、支持 Q4_K_M/Q8 量化 SpeechLLM，以及翻译后立刻释放 llama KV cache。
 - **v1.0.1**：ASR 默认 Beam Search、VAD + Sherpa 双轨断句、尾端防吞字，以及聊天页 UI 精简。

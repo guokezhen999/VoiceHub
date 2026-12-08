@@ -20,7 +20,6 @@ Thumbs.db
 .antigravitycli/
 .claude/
 .qoder/
-.vscode/
 
 # Compiled Binaries (Very Large, platform-specific)
 bin/
@@ -49,10 +48,40 @@ voice_app/build/
 llama/flutter/llamacpp_macos/.dart_tool/
 llama/flutter/llamacpp_macos/.flutter-plugins
 llama/flutter/llamacpp_macos/.flutter-plugins-dependencies
+llama/flutter/llamacpp_macos/.packages
 llama/flutter/llamacpp_macos/.pub-cache/
 llama/flutter/llamacpp_macos/.pub/
+llama/flutter/llamacpp_macos/build/
 
-# Large Files (dylibs, ML models, Archive packages)
+# Opus-MT Flutter specific ignores
+opus_mt/flutter/opus_mt_macos/.dart_tool/
+opus_mt/flutter/opus_mt_macos/.flutter-plugins
+opus_mt/flutter/opus_mt_macos/.flutter-plugins-dependencies
+opus_mt/flutter/opus_mt_macos/.packages
+opus_mt/flutter/opus_mt_macos/.pub-cache/
+opus_mt/flutter/opus_mt_macos/.pub/
+opus_mt/flutter/opus_mt_macos/build/
+
+# Voice Engine Flutter specific ignores
+voice_engine/flutter/voice_engine_macos/.dart_tool/
+voice_engine/flutter/voice_engine_macos/.flutter-plugins
+voice_engine/flutter/voice_engine_macos/.flutter-plugins-dependencies
+voice_engine/flutter/voice_engine_macos/.packages
+voice_engine/flutter/voice_engine_macos/.pub-cache/
+voice_engine/flutter/voice_engine_macos/.pub/
+voice_engine/flutter/voice_engine_macos/build/
+
+# SimulST Flutter specific ignores
+simulst/flutter/simulst_macos/.dart_tool/
+simulst/flutter/simulst_macos/.flutter-plugins
+simulst/flutter/simulst_macos/.flutter-plugins-dependencies
+simulst/flutter/simulst_macos/.packages
+simulst/flutter/simulst_macos/.pub-cache/
+simulst/flutter/simulst_macos/.pub/
+simulst/flutter/simulst_macos/build/
+
+# Large Files (dylibs, static libs, ML models, Archive packages)
+*.a
 *.dylib
 *.so
 opus_mt/model
@@ -62,9 +91,13 @@ opus_mt/model
 wav/
 *.wav
 
-# Large ML model files (ASR ONNX)
+# Large ML model files (ONNX, GGUF, CoreML, Safetensors)
 *.onnx
 !voice_app/assets/silero_vad.onnx
+*.gguf
+*.mlpackage/
+*.mlmodelc/
+*.safetensors
 opus_mt/asr/
 
 # iOS Binary Frameworks
