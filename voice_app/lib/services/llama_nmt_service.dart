@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:llamacpp_macos/llamacpp_macos.dart';
 
 import 'package:voice_app/ffi/llamacpp_ffi_bridge.dart';
 import 'package:voice_app/models/model_manager.dart';
@@ -39,7 +39,6 @@ class LlamaNmtService implements NmtBackend {
   SendPort? _workerSendPort;
   ReceivePort? _workerReceivePort;
   StreamSubscription<dynamic>? _workerSub;
-  Completer<void>? _readyCompleter;
   Completer<void>? _shutdownCompleter;
   Future<void>? _releasing;
 
@@ -77,7 +76,6 @@ class LlamaNmtService implements NmtBackend {
     _targetLang = targetLang ?? 'English';
 
     final modelPath = modelInfo.llmModelPath ?? modelInfo.path;
-    _readyCompleter = Completer<void>();
     _workerReceivePort = ReceivePort();
 
     _worker = await Isolate.spawn(
@@ -85,6 +83,7 @@ class LlamaNmtService implements NmtBackend {
       NmtWorkerInit(
         sendPort: _workerReceivePort!.sendPort,
         modelPath: modelPath,
+        nCtx: nCtx,
         maxLength: maxLength,
         numThreads: numThreads,
         nGpuLayers: nGpuLayers,
@@ -95,7 +94,9 @@ class LlamaNmtService implements NmtBackend {
     final completer = Completer<void>();
     _workerSub = _workerReceivePort!.listen((message) {
       if (message == kNmtShutdownDone) {
-        _shutdownCompleter?.complete();
+        if (_shutdownCompleter != null && !_shutdownCompleter!.isCompleted) {
+          _shutdownCompleter!.complete();
+        }
         return;
       }
 
@@ -109,21 +110,22 @@ class LlamaNmtService implements NmtBackend {
         _workerSendPort = message;
         _currentModel = modelInfo;
         _liveInstances.add(this);
-        _readyCompleter?.complete();
-        _readyCompleter = null;
         completer.complete();
         return;
       }
 
       if (message is NmtWorkerError) {
-        _readyCompleter?.completeError(Exception(message.error));
-        _readyCompleter = null;
         completer.completeError(Exception(message.error));
         return;
       }
     });
 
-    await completer.future;
+    try {
+      await completer.future;
+    } catch (_) {
+      await release();
+      rethrow;
+    }
     await setLanguages(_sourceLang, _targetLang);
   }
 
@@ -149,25 +151,29 @@ class LlamaNmtService implements NmtBackend {
     }
 
     final replyPort = ReceivePort();
-    _workerSendPort!.send(NmtTranslateRequest(
-      text: text,
-      replyPort: replyPort.sendPort,
-    ));
+    try {
+      _workerSendPort!.send(NmtTranslateRequest(
+        text: text,
+        replyPort: replyPort.sendPort,
+      ));
 
-    final result = await replyPort.first;
-    if (result is NmtWorkerError) {
-      throw Exception(result.error);
+      final result = await replyPort.first;
+      if (result is NmtWorkerError) {
+        throw Exception(result.error);
+      }
+      if (result is Map) {
+        return TranslationResult(
+          text: (result['text'] ?? '').toString(),
+          inputTokens: (result['input_tokens'] ?? 0) as int,
+          encoderMs: (result['encoder_ms'] ?? 0).toDouble(),
+          decoderMs: (result['decoder_ms'] ?? 0).toDouble(),
+          decoderTokens: (result['decoder_tokens'] ?? 0) as int,
+        );
+      }
+      throw Exception('Unexpected response from Llama worker: $result');
+    } finally {
+      replyPort.close();
     }
-    if (result is Map) {
-      return TranslationResult(
-        text: (result['text'] ?? '').toString(),
-        inputTokens: (result['input_tokens'] ?? 0) as int,
-        encoderMs: (result['encoder_ms'] ?? 0).toDouble(),
-        decoderMs: (result['decoder_ms'] ?? 0).toDouble(),
-        decoderTokens: (result['decoder_tokens'] ?? 0) as int,
-      );
-    }
-    throw Exception('Unexpected response from Llama worker: $result');
   }
 
   /// Translate [text] with per-token streaming.
@@ -189,10 +195,15 @@ class LlamaNmtService implements NmtBackend {
 
         replyPort.listen((message) {
           if (message is NmtWorkerError) {
-            controller.addError(Exception(message.error));
+            if (!controller.isClosed) {
+              controller.addError(Exception(message.error));
+              controller.close();
+            }
             replyPort.close();
           } else if (message is NmtStreamToken) {
-            controller.add(message.text);
+            if (!controller.isClosed) {
+              controller.add(message.text);
+            }
           } else if (message is Map) {
             final responseText = (message['text'] ?? '').toString();
             _lastStreamResult = TranslationResult(
@@ -202,11 +213,16 @@ class LlamaNmtService implements NmtBackend {
               decoderMs: (message['decoder_ms'] ?? 0).toDouble(),
               decoderTokens: (message['decoder_tokens'] ?? 0) as int,
             );
-            controller.add(responseText);
-            controller.close();
+            if (!controller.isClosed) {
+              controller.add(responseText);
+              controller.close();
+            }
             replyPort.close();
           }
         });
+      },
+      onCancel: () {
+        replyPort.close();
       },
     );
 
@@ -225,7 +241,7 @@ class LlamaNmtService implements NmtBackend {
   @override
   Future<void> release() async {
     if (_releasing != null) return _releasing!;
-    if (_worker == null) return;
+    if (_worker == null && _workerReceivePort == null) return;
 
     _releasing = _doRelease();
     try {
@@ -236,6 +252,7 @@ class LlamaNmtService implements NmtBackend {
   }
 
   Future<void> _doRelease() async {
+    bool shutdownAcked = false;
     if (_workerSendPort != null) {
       _shutdownCompleter = Completer<void>();
       try {
@@ -244,6 +261,7 @@ class LlamaNmtService implements NmtBackend {
           const Duration(seconds: 10),
           onTimeout: () {},
         );
+        shutdownAcked = _shutdownCompleter?.isCompleted ?? false;
       } catch (_) {}
       _shutdownCompleter = null;
       _workerSendPort = null;
@@ -255,10 +273,11 @@ class LlamaNmtService implements NmtBackend {
     _workerReceivePort = null;
 
     // Native resources are already freed; a gentle kill is only a fallback.
-    _worker?.kill(priority: Isolate.beforeNextEvent);
+    _worker?.kill(
+      priority: shutdownAcked ? Isolate.beforeNextEvent : Isolate.immediate,
+    );
     _worker = null;
     _currentModel = null;
-    _readyCompleter = null;
     _liveInstances.remove(this);
   }
 }
@@ -276,12 +295,23 @@ void _workerEntry(NmtWorkerInit init) {
   }
 }
 
+String _safeUtf8ToDart(Pointer<Utf8> ptr) {
+  if (ptr == nullptr) return '';
+  try {
+    return ptr.toDartString();
+  } catch (_) {
+    final units = ptr.cast<Uint8>();
+    int len = 0;
+    while (units[len] != 0) {
+      len++;
+    }
+    return utf8.decode(units.asTypedList(len), allowMalformed: true);
+  }
+}
+
 void _workerEntryInternal(NmtWorkerInit init) {
-  // Open the native library in this isolate.
-  // On iOS the static library is linked into the process image.
-  final lib = Platform.isIOS
-      ? DynamicLibrary.process()
-      : DynamicLibrary.open('libllamacpp_nmt.dylib');
+  // Open the native library in this isolate via the plugin loader.
+  final lib = loadLlamaLibrary();
 
   // Look up C functions.
   final createTranslator = lib
@@ -337,16 +367,23 @@ void _workerEntryInternal(NmtWorkerInit init) {
   final mp = init.modelPath.toNativeUtf8();
   final emptyLang = ''.toNativeUtf8();
   final emptySp = ''.toNativeUtf8();
-  final handle = createTranslator(
-      mp, emptyLang, emptyLang, 2048, init.numThreads, init.nGpuLayers, init.maxLength,
-      0, emptySp);
-  calloc.free(mp);
-  calloc.free(emptyLang);
-  calloc.free(emptySp);
+  final Pointer<Void> handle;
+  try {
+    handle = createTranslator(
+        mp, emptyLang, emptyLang, init.nCtx, init.numThreads, init.nGpuLayers, init.maxLength,
+        0, emptySp);
+  } finally {
+    calloc.free(mp);
+    calloc.free(emptyLang);
+    calloc.free(emptySp);
+  }
 
   if (handle == nullptr || isReady(handle) == 0) {
     final errPtr = lastError();
-    final err = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+    final err = errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
+    if (handle != nullptr) {
+      destroyTranslator(handle);
+    }
     init.sendPort.send(NmtWorkerError('Failed to create Llama translator: $err'));
     return;
   }
@@ -368,25 +405,28 @@ void _workerEntryInternal(NmtWorkerInit init) {
     if (message is NmtSetLanguagesRequest) {
       final sl = message.sourceLang.toNativeUtf8();
       final tl = message.targetLang.toNativeUtf8();
-      setLanguages(handle, sl, tl);
-      calloc.free(sl);
-      calloc.free(tl);
+      try {
+        setLanguages(handle, sl, tl);
+      } finally {
+        calloc.free(sl);
+        calloc.free(tl);
+      }
       return;
     }
 
     if (message is NmtTranslateRequest) {
+      Pointer<Utf8>? textPtr;
+      Pointer<Utf8> resultPtr = nullptr;
       try {
-        final textPtr = message.text.toNativeUtf8();
-        final resultPtr = translate(handle, textPtr);
-        calloc.free(textPtr);
+        textPtr = message.text.toNativeUtf8();
+        resultPtr = translate(handle, textPtr);
 
         if (resultPtr == nullptr) {
           final errPtr = lastError();
-          final err = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+          final err = errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
           message.replyPort.send(NmtWorkerError(err));
         } else {
-          final resultStr = resultPtr.toDartString();
-          freeString(resultPtr);
+          final resultStr = _safeUtf8ToDart(resultPtr);
           try {
             final jsonMap = jsonDecode(resultStr) as Map<String, dynamic>;
             message.replyPort.send(jsonMap);
@@ -401,30 +441,36 @@ void _workerEntryInternal(NmtWorkerInit init) {
         }
       } catch (e) {
         message.replyPort.send(NmtWorkerError(e.toString()));
+      } finally {
+        if (textPtr != null) calloc.free(textPtr);
+        if (resultPtr != nullptr) freeString(resultPtr);
       }
     }
 
     if (message is NmtTranslateStreamRequest) {
+      NativeCallable<_WorkerTokenCallback>? callback;
+      Pointer<Utf8>? textPtr;
+      Pointer<Utf8> resultPtr = nullptr;
       try {
-        final callback = NativeCallable<_WorkerTokenCallback>.isolateLocal(
+        callback = NativeCallable<_WorkerTokenCallback>.isolateLocal(
           (Pointer<Utf8> tokenPtr, Pointer<Void> _) {
-            final partialText = tokenPtr.toDartString();
-            message.replyPort.send(NmtStreamToken(partialText));
+            try {
+              final partialText = _safeUtf8ToDart(tokenPtr);
+              message.replyPort.send(NmtStreamToken(partialText));
+            } catch (_) {}
           },
         );
 
-        final textPtr = message.text.toNativeUtf8();
-        final resultPtr = translateStreaming(
+        textPtr = message.text.toNativeUtf8();
+        resultPtr = translateStreaming(
             handle, textPtr, callback.nativeFunction, nullptr);
-        calloc.free(textPtr);
 
         if (resultPtr == nullptr) {
           final errPtr = lastError();
-          final err = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+          final err = errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
           message.replyPort.send(NmtWorkerError(err));
         } else {
-          final resultStr = resultPtr.toDartString();
-          freeString(resultPtr);
+          final resultStr = _safeUtf8ToDart(resultPtr);
           try {
             final jsonMap = jsonDecode(resultStr) as Map<String, dynamic>;
             message.replyPort.send(jsonMap);
@@ -437,10 +483,12 @@ void _workerEntryInternal(NmtWorkerInit init) {
             });
           }
         }
-
-        callback.close();
       } catch (e) {
         message.replyPort.send(NmtWorkerError(e.toString()));
+      } finally {
+        if (textPtr != null) calloc.free(textPtr);
+        if (resultPtr != nullptr) freeString(resultPtr);
+        callback?.close();
       }
     }
   });

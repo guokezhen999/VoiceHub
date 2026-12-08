@@ -50,11 +50,13 @@ class _TranslationScreenState extends State<TranslationScreen> {
   }
 
   Future<void> _loadModels() async {
+    if (!mounted) return;
     setState(() {
       _loadingModels = true;
     });
 
     final nmtList = await ModelManager.getModels(_backendType);
+    if (!mounted) return;
 
     setState(() {
       _nmtModels = nmtList;
@@ -111,6 +113,7 @@ class _TranslationScreenState extends State<TranslationScreen> {
   Future<void> _deinitializeEngine() async {
     await _nmtBackend?.release();
     _nmtBackend = null;
+    if (!mounted) return;
     setState(() {
       _isConfigExpanded = true;
     });
@@ -147,26 +150,36 @@ class _TranslationScreenState extends State<TranslationScreen> {
   Future<void> _initializeEngine() async {
     if (_selectedNmtModel == null) return;
     try {
+      await _nmtBackend?.release();
+      _nmtBackend = null;
+      if (!mounted) return;
+
       if (_isLlamaBackend) {
-        _nmtBackend = LlamaNmtService();
-        await _nmtBackend!.loadModel(
+        final backend = LlamaNmtService();
+        _nmtBackend = backend;
+        await backend.loadModel(
           _selectedNmtModel!,
           sourceLang: _selectedSourceLang,
           targetLang: _selectedTargetLang,
         );
       } else {
-        _nmtBackend = NativeNmtService();
-        await _nmtBackend!.loadModel(_selectedNmtModel!);
+        final backend = NativeNmtService();
+        _nmtBackend = backend;
+        await backend.loadModel(_selectedNmtModel!);
+      }
+      if (!mounted) {
+        await _nmtBackend?.release();
+        _nmtBackend = null;
+        return;
       }
       setState(() {
         _isConfigExpanded = false;
       });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('NMT Engine initialized: ${_selectedNmtModel!.name}')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('NMT Engine initialized: ${_selectedNmtModel!.name}')),
+      );
     } catch (e) {
+      await _nmtBackend?.release();
       _nmtBackend = null;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -198,13 +211,16 @@ class _TranslationScreenState extends State<TranslationScreen> {
     });
 
     try {
-      await for (final partial in _nmtBackend!.translateStream(text)) {
+      final backend = _nmtBackend!;
+      await for (final partial in backend.translateStream(text)) {
+        if (!mounted) break;
         setState(() {
           _targetController.text = partial;
         });
       }
+      if (!mounted) return;
       // Stream complete — capture timing from the final result.
-      final timing = _nmtBackend!.lastStreamTiming;
+      final timing = backend.lastStreamTiming;
       if (timing != null) {
         setState(() {
           _lastInputTokens = timing.inputTokens;
@@ -216,13 +232,17 @@ class _TranslationScreenState extends State<TranslationScreen> {
         });
       }
     } catch (e) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Translation error: $e')),
-      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Translation error: $e')),
+        );
+      }
     } finally {
-      setState(() {
-        _isTranslating = false;
-      });
+      if (mounted) {
+        setState(() {
+          _isTranslating = false;
+        });
+      }
     }
   }
 

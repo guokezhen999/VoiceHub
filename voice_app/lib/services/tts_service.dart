@@ -236,13 +236,15 @@ class TtsService {
 
     stopwatch.stop();
     final elapsed = stopwatch.elapsed.inMilliseconds / 1000.0;
-    final audioDuration = audio.samples.length / audio.sampleRate;
+    final audioDuration =
+        audio.sampleRate > 0 ? audio.samples.length / audio.sampleRate : 0.0;
+    final rtf = audioDuration > 0 ? elapsed / audioDuration : 0.0;
 
     return TtsSynthesisResult(
       wavPath: filename,
       elapsedSec: elapsed,
       audioDurationSec: audioDuration,
-      rtf: elapsed / audioDuration,
+      rtf: rtf,
     );
   }
 

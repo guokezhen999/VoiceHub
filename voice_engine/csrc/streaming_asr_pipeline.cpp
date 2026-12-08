@@ -13,16 +13,20 @@ namespace voice_engine {
 
 static const int32_t kSampleRate = 16000;
 
+static const std::vector<std::string>& SpecialTokensList() {
+  static const std::vector<std::string> kSpecials = {
+      "<|endoftext|>", "<|im_end|>", "<|im_start|>",
+      "<|audio_end|>", "<|audio_pad|>", "<|padding|>", "<asr_text>"
+  };
+  return kSpecials;
+}
+
 static void SanitizeSpecialTokens(std::string& s) {
   size_t asr_pos = s.find("<asr_text>");
   if (asr_pos != std::string::npos) {
     s = s.substr(asr_pos + 10);
   }
-  static const std::vector<std::string> kSpecials = {
-      "<|endoftext|>", "<|im_end|>", "<|im_start|>",
-      "<|audio_end|>", "<|audio_pad|>", "<|padding|>", "<asr_text>"
-  };
-  for (const auto& sp : kSpecials) {
+  for (const auto& sp : SpecialTokensList()) {
     size_t pos = 0;
     while ((pos = s.find(sp, pos)) != std::string::npos) {
       s.erase(pos, sp.length());
@@ -31,6 +35,62 @@ static void SanitizeSpecialTokens(std::string& s) {
   while (!s.empty() && (s.front() == ' ' || s.front() == '\n' || s.front() == '\r')) {
     s.erase(s.begin());
   }
+}
+
+// Strip pre-<asr_text> metadata prefix, special tokens (even if split across
+// BPE pieces), and leading whitespace from raw pieces BEFORE rollback splitting.
+static std::vector<std::string> SanitizePieces(const std::vector<std::string>& raw_pieces) {
+  std::string joined;
+  std::vector<std::pair<size_t, size_t>> spans;
+  spans.reserve(raw_pieces.size());
+  for (const auto& p : raw_pieces) {
+    const size_t start = joined.size();
+    joined += p;
+    spans.emplace_back(start, joined.size());
+  }
+  if (joined.empty()) return {};
+
+  std::vector<uint8_t> keep(joined.size(), 1);
+  size_t cut_start = 0;
+  const size_t asr_pos = joined.find("<asr_text>");
+  if (asr_pos != std::string::npos) {
+    cut_start = asr_pos + 10;
+    for (size_t i = 0; i < cut_start && i < keep.size(); ++i) {
+      keep[i] = 0;
+    }
+  }
+  for (const auto& sp : SpecialTokensList()) {
+    size_t pos = cut_start;
+    while ((pos = joined.find(sp, pos)) != std::string::npos) {
+      for (size_t k = 0; k < sp.size() && pos + k < keep.size(); ++k) {
+        keep[pos + k] = 0;
+      }
+      pos += sp.size();
+    }
+  }
+  // Trim leading whitespace from the kept stream.
+  for (size_t i = cut_start; i < joined.size(); ++i) {
+    if (!keep[i]) continue;
+    const char ch = joined[i];
+    if (ch == ' ' || ch == '\n' || ch == '\r') {
+      keep[i] = 0;
+    } else {
+      break;
+    }
+  }
+
+  std::vector<std::string> clean_pieces;
+  clean_pieces.reserve(raw_pieces.size());
+  for (const auto& [start, end] : spans) {
+    std::string piece;
+    for (size_t i = start; i < end; ++i) {
+      if (keep[i]) piece.push_back(joined[i]);
+    }
+    if (!piece.empty()) {
+      clean_pieces.push_back(std::move(piece));
+    }
+  }
+  return clean_pieces;
 }
 
 StreamingAsrPipeline::~StreamingAsrPipeline() { Release(); }
@@ -108,12 +168,19 @@ bool StreamingAsrPipeline::Init(const VoiceEngineConfig& config) {
   speech_start_sample_ = 0;
   last_endpoint_sample_ = 0;
   stream_samples_processed_ = 0;
+  gguf_live_samples_.clear();
+  gguf_samples_since_last_decode_ = 0;
   partial_.clear();
   confirmed_.clear();
   interim_.clear();
   is_rollback_ = false;
   finalized_.clear();
   speaking_ = false;
+
+  if (config_.vad_window_size <= 0) {
+    last_error_ = "vad_window_size must be > 0";
+    return false;
+  }
 
   // ---- VAD (silero) ----
   SherpaOnnxVadModelConfig vad_cfg;
@@ -248,6 +315,7 @@ void StreamingAsrPipeline::AcceptWaveform(const float* samples, int32_t n) {
 
   SherpaOnnxCircularBufferPush(circular_buffer_, samples, n);
   const int32_t window = config_.vad_window_size;
+  if (window <= 0) return;
 
   if (IsQwen3Gguf()) {
     while (SherpaOnnxCircularBufferSize(circular_buffer_) >= window) {
@@ -545,32 +613,63 @@ void StreamingAsrPipeline::ProcessGgufLiveStream(const float* w, int32_t window)
           std::string cur_text = j.value("text", "");
           SanitizeSpecialTokens(cur_text);
           if (!cur_text.empty()) {
-            size_t common_len = 0;
-            size_t min_len = std::min(partial_.size(), cur_text.size());
-            while (common_len < min_len && partial_[common_len] == cur_text[common_len]) {
-              common_len++;
-            }
-            while (common_len > 0 && (static_cast<unsigned char>(partial_[common_len]) & 0xC0) == 0x80) {
-              common_len--;
-            }
-
-            if (partial_.size() > common_len) {
-              is_rollback_ = true;
-            } else {
-              is_rollback_ = false;
-            }
-
-            if (cur_text.size() > 12) {
-              size_t split_pos = cur_text.size() * 3 / 4;
-              while (split_pos > 0 && (static_cast<unsigned char>(cur_text[split_pos]) & 0xC0) == 0x80) {
-                split_pos--;
+            std::vector<std::string> raw_pieces;
+            if (j.contains("pieces") && j["pieces"].is_array()) {
+              for (const auto& p : j["pieces"]) {
+                if (p.is_string()) {
+                  raw_pieces.push_back(p.get<std::string>());
+                }
               }
-              confirmed_ = cur_text.substr(0, split_pos);
-              interim_ = cur_text.substr(split_pos);
-            } else {
-              confirmed_.clear();
-              interim_ = cur_text;
             }
+
+            // Strip <asr_text> prefix and special tokens BEFORE splitting into
+            // confirmed vs. interim so pre-<asr_text> metadata (e.g. "language Chinese")
+            // can never leak into confirmed_.
+            std::vector<std::string> pieces = SanitizePieces(raw_pieces);
+
+            const size_t max_rollback = 3;
+            std::string next_confirmed_str;
+            std::string next_interim_str;
+
+            if (!pieces.empty()) {
+              size_t confirmed_piece_count = 0;
+              if (pieces.size() > max_rollback) {
+                confirmed_piece_count = pieces.size() - max_rollback;
+              }
+              for (size_t pi = 0; pi < confirmed_piece_count; ++pi) {
+                next_confirmed_str += pieces[pi];
+              }
+              for (size_t pi = confirmed_piece_count; pi < pieces.size(); ++pi) {
+                next_interim_str += pieces[pi];
+              }
+            } else {
+              // Fallback to UTF-8 character based rollback if pieces not available
+              std::vector<size_t> char_indices;
+              for (size_t i = 0; i < cur_text.size(); ++i) {
+                if ((static_cast<unsigned char>(cur_text[i]) & 0xC0) != 0x80) {
+                  char_indices.push_back(i);
+                }
+              }
+              if (char_indices.size() > max_rollback) {
+                size_t split_idx = char_indices[char_indices.size() - max_rollback];
+                next_confirmed_str = cur_text.substr(0, split_idx);
+                next_interim_str = cur_text.substr(split_idx);
+              } else {
+                next_confirmed_str.clear();
+                next_interim_str = cur_text;
+              }
+            }
+
+            bool rollback_occurred = false;
+            if (!partial_.empty() && cur_text != partial_) {
+              if (!confirmed_.empty() && cur_text.find(confirmed_) != 0) {
+                rollback_occurred = true;
+              }
+            }
+
+            is_rollback_ = rollback_occurred;
+            confirmed_ = next_confirmed_str;
+            interim_ = next_interim_str;
             partial_ = cur_text;
           }
         } catch (...) {}
@@ -606,13 +705,6 @@ void StreamingAsrPipeline::DrainGgufSegments() {
           const double end =
               (segment->start + segment->n) / static_cast<double>(kSampleRate);
           finalized_.push_back({text, start, end});
-          partial_.clear();
-          confirmed_.clear();
-          interim_.clear();
-          is_rollback_ = false;
-          gguf_live_samples_.clear();
-          gguf_samples_since_last_decode_ = 0;
-          vad_ever_detected_ = false;
         }
       } catch (const std::exception& e) {
         last_error_ = std::string("Invalid llama.cpp ASR result: ") + e.what();
@@ -622,6 +714,19 @@ void StreamingAsrPipeline::DrainGgufSegments() {
       const char* error = llamacpp_last_error();
       last_error_ = error ? error : "llama.cpp ASR inference failed";
     }
+
+    // Always clear live-stream state once a VAD segment has been drained,
+    // even if transcription was empty or failed.
+    partial_.clear();
+    confirmed_.clear();
+    interim_.clear();
+    is_rollback_ = false;
+    gguf_live_samples_.clear();
+    gguf_samples_since_last_decode_ = 0;
+    vad_ever_detected_ = false;
+    pre_speech_.clear();
+    pre_speech_size_ = 0;
+
     SherpaOnnxDestroySpeechSegment(segment);
   }
 }
@@ -634,6 +739,14 @@ void StreamingAsrPipeline::Flush() {
     DrainGgufSegments();
     speaking_ = false;
     partial_.clear();
+    confirmed_.clear();
+    interim_.clear();
+    is_rollback_ = false;
+    gguf_live_samples_.clear();
+    gguf_samples_since_last_decode_ = 0;
+    vad_ever_detected_ = false;
+    pre_speech_.clear();
+    pre_speech_size_ = 0;
     return;
   }
 
@@ -749,6 +862,12 @@ void StreamingAsrPipeline::Reset() {
   pre_speech_.clear();
   pre_speech_size_ = 0;
   post_speech_size_ = 0;
+  total_samples_popped_ = 0;
+  speech_start_sample_ = 0;
+  last_endpoint_sample_ = 0;
+  stream_samples_processed_ = 0;
+  gguf_live_samples_.clear();
+  gguf_samples_since_last_decode_ = 0;
   partial_.clear();
   confirmed_.clear();
   interim_.clear();
@@ -781,7 +900,7 @@ std::string StreamingAsrPipeline::PollJson() {
   }
   j["finalized"] = out;
   j["segments"] = segments;
-  return j.dump();
+  return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 }  // namespace voice_engine

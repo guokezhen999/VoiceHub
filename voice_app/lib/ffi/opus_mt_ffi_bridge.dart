@@ -13,7 +13,9 @@
 //   print(result);
 //   OpusMtBridge.destroyTranslator(handle);
 
+import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 
 import 'package:ffi/ffi.dart';
 import 'package:opus_mt_macos/opus_mt_macos.dart';
@@ -85,10 +87,33 @@ class OpusMtBridge {
     if (libPath != null) {
       lib = DynamicLibrary.open(libPath);
     } else {
-      lib = loadOpusMtLibrary();
+      lib = _loadDefaultLibrary();
     }
     instance._lib = lib;
     instance._loadFunctions();
+  }
+
+  static DynamicLibrary _loadDefaultLibrary() {
+    try {
+      return loadOpusMtLibrary();
+    } catch (_) {
+      if (Platform.isIOS) {
+        return DynamicLibrary.process();
+      }
+      rethrow;
+    }
+  }
+
+  static String _safeUtf8ToDart(Pointer<Utf8> ptr) {
+    if (ptr == nullptr) return '';
+    try {
+      return ptr.toDartString();
+    } catch (_) {
+      final length = ptr.length;
+      if (length <= 0) return '';
+      final bytes = ptr.cast<Uint8>().asTypedList(length);
+      return utf8.decode(bytes, allowMalformed: true);
+    }
   }
 
   void _loadFunctions() {
@@ -134,26 +159,35 @@ class OpusMtBridge {
     int numThreads = 4,
   }) {
     final dirPtr = modelDir.toNativeUtf8();
-    final handle = _createTranslator(dirPtr, maxLength, numThreads);
-    calloc.free(dirPtr);
-    return handle;
+    try {
+      return _createTranslator(dirPtr, maxLength, numThreads);
+    } finally {
+      calloc.free(dirPtr);
+    }
   }
 
   /// Translate [sourceText] using the given [handle].
   String? translate(Pointer<Void> handle, String sourceText) {
     final textPtr = sourceText.toNativeUtf8();
-    final resultPtr = _translate(handle, textPtr);
-    calloc.free(textPtr);
+    final Pointer<Utf8> resultPtr;
+    try {
+      resultPtr = _translate(handle, textPtr);
+    } finally {
+      calloc.free(textPtr);
+    }
 
     if (resultPtr == nullptr) {
       final errPtr = _lastError();
-      final error = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+      final error =
+          errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
       throw Exception('opus-mt translate failed: $error');
     }
 
-    final result = resultPtr.toDartString();
-    _freeString(resultPtr);
-    return result;
+    try {
+      return _safeUtf8ToDart(resultPtr);
+    } finally {
+      _freeString(resultPtr);
+    }
   }
 
   /// Translate [sourceText] with per-token streaming callbacks.
@@ -171,8 +205,13 @@ class OpusMtBridge {
     // Create a NativeCallable that C++ can invoke for each token.
     final callback = NativeCallable<TokenCallbackNative>.isolateLocal(
       (Pointer<Utf8> tokenPtr, Pointer<Void> _) {
-        final partial = tokenPtr.toDartString();
-        onToken(partial);
+        try {
+          if (tokenPtr == nullptr) return;
+          final partial = _safeUtf8ToDart(tokenPtr);
+          onToken(partial);
+        } catch (_) {
+          // Never let Dart exceptions escape NativeCallable.isolateLocal and abort the VM.
+        }
       },
     );
 
@@ -186,13 +225,16 @@ class OpusMtBridge {
 
       if (resultPtr == nullptr) {
         final errPtr = _lastError();
-        final error = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+        final error =
+            errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
         throw Exception('opus-mt translate streaming failed: $error');
       }
 
-      final result = resultPtr.toDartString();
-      _freeString(resultPtr);
-      return result;
+      try {
+        return _safeUtf8ToDart(resultPtr);
+      } finally {
+        _freeString(resultPtr);
+      }
     } finally {
       calloc.free(textPtr);
       callback.close();
@@ -212,6 +254,6 @@ class OpusMtBridge {
   /// Get the last error message from the native library.
   String? lastError() {
     final errPtr = _lastError();
-    return errPtr == nullptr ? null : errPtr.toDartString();
+    return errPtr == nullptr ? null : _safeUtf8ToDart(errPtr);
   }
 }

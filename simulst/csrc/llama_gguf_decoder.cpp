@@ -6,6 +6,8 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
+#include <string_view>
 #include <vector>
 
 #include "ggml.h"
@@ -15,7 +17,13 @@
 namespace simulst {
 namespace {
 
-static const char* kSentEnd = ".?!。？！";
+std::once_flag g_simulst_llama_backend_once;
+
+void EnsureLlamaBackendInit() {
+  std::call_once(g_simulst_llama_backend_once, []() {
+    llama_backend_init();
+  });
+}
 
 // Symmetric per-token INT8 roundtrip used by quantized SpeechLLM exports.
 static void RoundtripAudioEmbedsInt8(float* embeds, int32_t num_frames,
@@ -135,6 +143,7 @@ std::shared_ptr<LlamaGgufModel> LlamaGgufModel::Load(const std::string& gguf_pat
                                                      const SpeechLlmMeta& meta,
                                                      int32_t n_gpu_layers,
                                                      std::string* error) {
+  EnsureLlamaBackendInit();
   auto model = std::shared_ptr<LlamaGgufModel>(new LlamaGgufModel());
 
   llama_model_params model_params = llama_model_default_params();
@@ -307,9 +316,9 @@ std::vector<float> LlamaGgufDecoder::EmbedTokenId(int32_t token_id) const {
   return out;
 }
 
-void LlamaGgufDecoder::PrefillEmbeddings(const float* embeddings,
+bool LlamaGgufDecoder::PrefillEmbeddings(const float* embeddings,
                                          int32_t num_frames, bool want_logits) {
-  if (!ctx_ || !embeddings || num_frames <= 0) return;
+  if (!ctx_ || !embeddings || num_frames <= 0) return false;
 
   int32_t offset = 0;
   const int32_t batch_limit = std::max(1, n_batch_);
@@ -329,11 +338,18 @@ void LlamaGgufDecoder::PrefillEmbeddings(const float* embeddings,
     if (want_logits && offset + cur == num_frames) {
       batch.logits[cur - 1] = true;
     }
-    llama_decode(ctx_, batch);
+    const int rc = llama_decode(ctx_, batch);
     llama_batch_free(batch);
+    if (rc != 0) {
+      std::fprintf(stderr,
+                   "[simulst] llama_decode failed: rc=%d (n_past=%d, cur=%d, n_ctx=%d)\n",
+                   rc, n_past_, cur, n_ctx_);
+      return false;
+    }
     n_past_ += cur;
     offset += cur;
   }
+  return true;
 }
 
 std::vector<float> LlamaGgufDecoder::SampleLogits() const {
@@ -406,11 +422,13 @@ void LlamaGgufDecoder::EvictCacheKeepRecent(int32_t keep_count) {
 }
 
 int32_t LlamaGgufDecoder::ArgMax(const std::vector<float>& logits) {
+  if (logits.empty()) return 0;
   return static_cast<int32_t>(
       std::max_element(logits.begin(), logits.end()) - logits.begin());
 }
 
 std::vector<float> LlamaGgufDecoder::Softmax(const std::vector<float>& logits) {
+  if (logits.empty()) return {};
   float max_v = *std::max_element(logits.begin(), logits.end());
   std::vector<float> probs(logits.size());
   double sum = 0.0;
@@ -435,7 +453,18 @@ bool LlamaGgufDecoder::EndsWithSentencePunct(const std::string& text) {
     break;
   }
   if (end == 0) return false;
-  return std::strchr(kSentEnd, text[end - 1]) != nullptr;
+  const char last = text[end - 1];
+  if (last == '.' || last == '?' || last == '!') {
+    return true;
+  }
+  if (end >= 3) {
+    const std::string_view tail(text.data() + end - 3, 3);
+    // Match full 3-byte UTF-8 CJK sentence punctuation: 。(E3 80 82), ？(EF BC 9F), ！(EF BC 81)
+    if (tail == "\xE3\x80\x82" || tail == "\xEF\xBC\x9F" || tail == "\xEF\xBC\x81") {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::string LlamaGgufDecoder::MaybeEvictCache(std::string text) {
@@ -477,11 +506,15 @@ std::string LlamaGgufDecoder::AutoregressAfterAEnd(
 
   for (int step = 0; step < max_new_tokens; ++step) {
     std::vector<float> logits = SampleLogits();
+    if (logits.empty()) break;
 
     if (step == 0 && apply_first_token_eos_threshold &&
-        first_token_eos_threshold < 1.0f) {
+        first_token_eos_threshold < 1.0f &&
+        meta_.token_w_id >= 0 &&
+        static_cast<size_t>(meta_.token_w_id) < logits.size()) {
       std::vector<float> probs = Softmax(logits);
-      if (probs[static_cast<size_t>(meta_.token_w_id)] > first_token_eos_threshold &&
+      if (static_cast<size_t>(meta_.token_w_id) < probs.size() &&
+          probs[static_cast<size_t>(meta_.token_w_id)] > first_token_eos_threshold &&
           ArgMax(logits) == meta_.token_w_id) {
         logits[static_cast<size_t>(meta_.token_w_id)] =
             -std::numeric_limits<float>::infinity();
@@ -525,7 +558,9 @@ std::string LlamaGgufDecoder::AutoregressAfterAEnd(
     generated_ids.push_back(token_id);
     emit_partial();
     const std::vector<float> emb = EmbedTokenId(token_id);
-    PrefillEmbeddings(emb.data(), 1, true);
+    if (!PrefillEmbeddings(emb.data(), 1, true)) {
+      break;
+    }
   }
 
   if (prompt_kv_len_ < 0) {
@@ -608,12 +643,13 @@ std::string LlamaGgufDecoder::FeedChunk(
   current_segment_chunk_index_++;
   total_chunks_prefilled_++;
 
+  bool prefill_ok = true;
   if (!prefix.empty()) {
-    PrefillEmbeddings(prefix.data(), prefill_frames, false);
+    prefill_ok = PrefillEmbeddings(prefix.data(), prefill_frames, false);
   }
 
-  if (is_segment_end) {
-    PrefillEmbeddings(meta_.emb_a_end.data(), 1, true);
+  if (prefill_ok && is_segment_end) {
+    prefill_ok = PrefillEmbeddings(meta_.emb_a_end.data(), 1, true);
   }
 
   std::string current_str;
@@ -630,7 +666,7 @@ std::string LlamaGgufDecoder::FeedChunk(
                prompt.c_str(), segment_count_, current_chunk, total_chunks_prefilled_,
                current_str.c_str(), n_past_at_start, n_past_);
 
-  if (!is_segment_end) {
+  if (!is_segment_end || !prefill_ok) {
     return "";
   }
 

@@ -45,11 +45,19 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
     _loadModels();
   }
 
+  @override
+  void dispose() {
+    _modelNameController.dispose();
+    super.dispose();
+  }
+
   Future<void> _loadModels() async {
+    if (!mounted) return;
     setState(() {
       _loading = true;
     });
     final models = await ModelManager.getModels(_currentType);
+    if (!mounted) return;
     setState(() {
       _models = models;
       _loading = false;
@@ -59,6 +67,7 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
   Future<void> _pickDirectory() async {
     try {
       final dir = await FilePicker.getDirectoryPath();
+      if (!mounted) return;
       if (dir != null) {
         setState(() {
           _selectedPath = dir;
@@ -67,6 +76,7 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Failed to pick directory: $e')),
       );
@@ -79,6 +89,7 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
         type: FileType.custom,
         allowedExtensions: ['zip', 'tar', 'gz', 'tgz', 'bz2', 'tbz2'],
       );
+      if (!mounted) return;
       if (result != null && result.files.single.path != null) {
         final path = result.files.single.path!;
         setState(() {
@@ -96,6 +107,7 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Failed to pick archive file: $e')),
       );
@@ -107,6 +119,7 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
       final result = await FilePicker.pickFiles(
         type: FileType.any,
       );
+      if (!mounted) return;
       if (result != null && result.files.single.path != null) {
         final path = result.files.single.path!;
         if (!path.toLowerCase().endsWith('.gguf')) {
@@ -122,6 +135,7 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
         });
       }
     } catch (e) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Failed to pick GGUF file: $e')),
       );
@@ -280,6 +294,7 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
     if (confirm == true) {
       await ModelManager.deleteModel(model);
       widget.onModelsChanged();
+      if (!mounted) return;
       _loadModels();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Deleted model: ${model.name}')),
@@ -291,55 +306,62 @@ class _ModelManagementSheetState extends State<ModelManagementSheet> {
     final controller = TextEditingController(text: model.name);
     final formKey = GlobalKey<FormState>();
 
-    final confirm = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Rename Model'),
-        content: Form(
-          key: formKey,
-          child: TextFormField(
-            controller: controller,
-            decoration: const InputDecoration(
-              labelText: 'New Model Name',
-              border: OutlineInputBorder(),
+    final String? newName;
+    try {
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Rename Model'),
+          content: Form(
+            key: formKey,
+            child: TextFormField(
+              controller: controller,
+              decoration: const InputDecoration(
+                labelText: 'New Model Name',
+                border: OutlineInputBorder(),
+              ),
+              validator: (value) {
+                if (value == null || value.trim().isEmpty) {
+                  return 'Please enter a valid name';
+                }
+                return null;
+              },
             ),
-            validator: (value) {
-              if (value == null || value.trim().isEmpty) {
-                return 'Please enter a valid name';
-              }
-              return null;
-            },
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                if (formKey.currentState?.validate() ?? false) {
+                  Navigator.pop(context, true);
+                }
+              },
+              child: const Text('Rename'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              if (formKey.currentState?.validate() ?? false) {
-                Navigator.pop(context, true);
-              }
-            },
-            child: const Text('Rename'),
-          ),
-        ],
-      ),
-    );
+      );
+      newName = confirm == true ? controller.text.trim() : null;
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 350), controller.dispose);
+    }
 
-    if (confirm == true) {
-      final newName = controller.text.trim();
+    if (newName != null) {
       if (newName == model.name) return; // no change
 
       try {
         await ModelManager.renameModel(model, newName);
         widget.onModelsChanged();
+        if (!mounted) return;
         _loadModels();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Successfully renamed model to: $newName')),
         );
       } catch (e) {
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to rename: $e')),
         );
@@ -820,7 +842,7 @@ class _ModelTileState extends State<ModelTile> {
 
     if (saved == true) {
       await widget.model.updateLanguages(currentLangs);
-      setState(() {});
+      if (mounted) setState(() {});
     }
   }
 

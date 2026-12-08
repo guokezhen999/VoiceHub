@@ -15,6 +15,7 @@
 
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -103,6 +104,7 @@ class SimulstPollResult {
 class SimulstBridge {
   static SimulstBridge? _instance;
   DynamicLibrary? _lib;
+  bool _functionsLoaded = false;
 
   late _CreateDart _create;
   _SetTasksDart? _setTasks;
@@ -123,18 +125,41 @@ class SimulstBridge {
 
   /// Load the native library. Call once before any other methods.
   ///
-  /// Always re-binds FFI symbols so hot reload cannot leave [late] fields stale.
+  /// Re-binds FFI symbols on explicit [init] so hot reload cannot leave [late] fields stale.
   static Future<void> init({String? libPath}) async {
     if (instance._lib == null) {
       final DynamicLibrary lib;
       if (libPath != null) {
         lib = DynamicLibrary.open(libPath);
       } else {
-        lib = loadSimulstLibrary();
+        lib = _loadDefaultLibrary();
       }
       instance._lib = lib;
     }
     instance._loadFunctions();
+  }
+
+  static DynamicLibrary _loadDefaultLibrary() {
+    try {
+      return loadSimulstLibrary();
+    } catch (_) {
+      if (Platform.isIOS) {
+        return DynamicLibrary.process();
+      }
+      rethrow;
+    }
+  }
+
+  static String _safeUtf8ToDart(Pointer<Utf8> ptr) {
+    if (ptr == nullptr) return '';
+    try {
+      return ptr.toDartString();
+    } catch (_) {
+      final length = ptr.length;
+      if (length <= 0) return '';
+      final bytes = ptr.cast<Uint8>().asTypedList(length);
+      return utf8.decode(bytes, allowMalformed: true);
+    }
   }
 
   void _ensureFunctions() {
@@ -142,7 +167,9 @@ class SimulstBridge {
       throw StateError(
           'SimulstBridge not initialized. Call SimulstBridge.init() first.');
     }
-    _loadFunctions();
+    if (!_functionsLoaded) {
+      _loadFunctions();
+    }
   }
 
   void _loadFunctions() {
@@ -187,17 +214,24 @@ class SimulstBridge {
     _lastError = lib
         .lookup<NativeFunction<_LastErrorNative>>('simulst_last_error')
         .asFunction();
+
+    _functionsLoaded = true;
   }
 
   Pointer<Void> create(String jsonConfig) {
     _ensureFunctions();
     final cfgPtr = jsonConfig.toNativeUtf8();
-    final handle = _create(cfgPtr);
-    calloc.free(cfgPtr);
+    final Pointer<Void> handle;
+    try {
+      handle = _create(cfgPtr);
+    } finally {
+      calloc.free(cfgPtr);
+    }
 
     if (handle == nullptr) {
       final errPtr = _lastError();
-      final error = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+      final error =
+          errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
       throw Exception('simulst_create failed: $error');
     }
     return handle;
@@ -237,8 +271,12 @@ class SimulstBridge {
     if (resultPtr == nullptr) {
       return SimulstPollResult.empty;
     }
-    final jsonStr = resultPtr.toDartString();
-    _freeString(resultPtr);
+    final String jsonStr;
+    try {
+      jsonStr = _safeUtf8ToDart(resultPtr);
+    } finally {
+      _freeString(resultPtr);
+    }
 
     try {
       final j = jsonDecode(jsonStr) as Map<String, dynamic>;
@@ -275,7 +313,7 @@ class SimulstBridge {
   String? lastError() {
     _ensureFunctions();
     final errPtr = _lastError();
-    return errPtr == nullptr ? null : errPtr.toDartString();
+    return errPtr == nullptr ? null : _safeUtf8ToDart(errPtr);
   }
 
   static List<String> _parseStringList(dynamic raw) {

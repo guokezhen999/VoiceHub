@@ -114,21 +114,19 @@ bool OpusMtTokenizer::LoadTargetSpm(const std::string& spm_path) {
 }
 
 void OpusMtTokenizer::BuildTrie() {
-  delete trie_root_;
-  trie_root_ = new TrieNode();
+  trie_root_ = std::make_unique<TrieNode>();
 
   for (const auto& [token, id] : vocab_) {
-    TrieNode* node = trie_root_;
+    TrieNode* node = trie_root_.get();
     size_t pos = 0;
     while (pos < token.size()) {
       int32_t cp = Utf8Decode(token, pos);
       if (cp < 0) break;
-      auto it = node->children.find(static_cast<char32_t>(cp));
-      if (it == node->children.end()) {
-        node->children[static_cast<char32_t>(cp)] = new TrieNode();
-        it = node->children.find(static_cast<char32_t>(cp));
+      auto& child = node->children[static_cast<char32_t>(cp)];
+      if (!child) {
+        child = std::make_unique<TrieNode>();
       }
-      node = it->second;
+      node = child.get();
     }
     node->token_id = id;
   }
@@ -157,42 +155,19 @@ std::string NormalizeText(std::string_view text) {
       i++;
       continue;
     }
-    // NFKC-style normalization: fullwidth ASCII to halfwidth.
-    if (c == 0xEF) {
-      // Fullwidth range: EF BC 80 ~ EF BD 9F
-      if (i + 2 < text.size() &&
-          static_cast<unsigned char>(text[i + 1]) == 0xBC &&
-          static_cast<unsigned char>(text[i + 2]) >= 0x80) {
-        // FF01 → 21 ('!')
-        result += static_cast<char>(0x20 + (static_cast<unsigned char>(text[i + 2]) - 0x80));
-        i += 3;
-        continue;
-      }
-      if (i + 2 < text.size() &&
-          static_cast<unsigned char>(text[i + 1]) == 0xBD &&
-          static_cast<unsigned char>(text[i + 2]) >= 0x80 &&
-          static_cast<unsigned char>(text[i + 2]) <= 0x9F) {
-        // FF00 → 00 ... => skip or map
-        i += 3;
-        continue;
-      }
-    }
-    // Fullwidth A-Z / a-z: EF BC A1...BA
-    if (c == 0xEF && i + 2 < text.size() &&
-        static_cast<unsigned char>(text[i + 1]) == 0xBC) {
+    // NFKC-style normalization: fullwidth ASCII (U+FF01..U+FF5E) to halfwidth (0x21..0x7E).
+    if (c == 0xEF && i + 2 < text.size()) {
+      auto b1 = static_cast<unsigned char>(text[i + 1]);
       auto b2 = static_cast<unsigned char>(text[i + 2]);
-      if (b2 >= 0xA1 && b2 <= 0xBA) {
-        result += static_cast<char>('A' + (b2 - 0xA1));
+      if (b1 == 0xBC && b2 >= 0x81 && b2 <= 0xBF) {
+        // U+FF01..U+FF3F -> 0x21..0x5F ('!'..'_', includes 0-9 and A-Z)
+        result += static_cast<char>(0x20 + (b2 - 0x80));
         i += 3;
         continue;
       }
-    }
-    // Fullwidth digits: EF BC 90...99 → 0-9
-    if (c == 0xEF && i + 2 < text.size() &&
-        static_cast<unsigned char>(text[i + 1]) == 0xBC) {
-      auto b2 = static_cast<unsigned char>(text[i + 2]);
-      if (b2 >= 0x90 && b2 <= 0x99) {
-        result += static_cast<char>('0' + (b2 - 0x90));
+      if (b1 == 0xBD && b2 >= 0x80 && b2 <= 0x9E) {
+        // U+FF40..U+FF5E -> 0x60..0x7E ('`'..'~', includes a-z)
+        result += static_cast<char>(0x60 + (b2 - 0x80));
         i += 3;
         continue;
       }
@@ -293,18 +268,18 @@ std::vector<std::string> OpusMtTokenizer::PreTokenize(std::string_view text) con
 // ---- Longest-prefix-match encoding ----------------------------------------
 
 int32_t OpusMtTokenizer::FindLongestMatch(const std::string& text, size_t pos) const {
-  TrieNode* node = trie_root_;
+  if (!trie_root_) return -1;
+  const TrieNode* node = trie_root_.get();
   int32_t best_id = -1;
 
   while (pos < text.size()) {
-    size_t prev_pos = pos;
     int32_t cp = Utf8Decode(text, pos);
     if (cp < 0) break;
 
     auto it = node->children.find(static_cast<char32_t>(cp));
     if (it == node->children.end()) break;
 
-    node = it->second;
+    node = it->second.get();
     if (node->token_id >= 0) {
       best_id = node->token_id;
     }
@@ -331,36 +306,11 @@ std::vector<int32_t> OpusMtTokenizer::EncodeWithVocab(std::string_view text,
     size_t pos = 0;
     while (pos < chunk.size()) {
       int32_t match_id = FindLongestMatch(chunk, pos);
-      if (match_id >= 0) {
+      if (match_id >= 0 && match_id < static_cast<int32_t>(id_to_token_.size())) {
         token_ids.push_back(match_id);
-        // Advance by the matched token's text.
+        // Advance by the full matched token byte length (including any leading ▁).
         const std::string& matched_token = id_to_token_[match_id];
-        // Handle space marker: ▁prefix matches consume the non-▁ part.
-        if (!matched_token.empty() && matched_token[0] == '\xE2') {
-          // Check for UTF-8 encoding of ▁ (E2 96 81).
-          if (matched_token.size() >= 3 &&
-              static_cast<unsigned char>(matched_token[0]) == 0xE2 &&
-              static_cast<unsigned char>(matched_token[1]) == 0x96 &&
-              static_cast<unsigned char>(matched_token[2]) == 0x81) {
-            // The space marker token was matched; advance past the ▁ in chunk.
-            if (chunk.size() - pos >= 3) {
-              auto b0 = static_cast<unsigned char>(chunk[pos]);
-              auto b1 = static_cast<unsigned char>(chunk[pos + 1]);
-              auto b2 = static_cast<unsigned char>(chunk[pos + 2]);
-              if (b0 == 0xE2 && b1 == 0x96 && b2 == 0x81) {
-                pos += 3;
-              } else {
-                pos += matched_token.size();
-              }
-            } else {
-              pos += matched_token.size();
-            }
-          } else {
-            pos += matched_token.size();
-          }
-        } else {
-          pos += matched_token.size();
-        }
+        pos += matched_token.empty() ? 1 : matched_token.size();
       } else {
         token_ids.push_back(unk_id_);
         // Advance by one UTF-8 character.

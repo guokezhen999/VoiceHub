@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:opus_mt_macos/opus_mt_macos.dart';
 
 import 'package:voice_app/ffi/opus_mt_ffi_bridge.dart';
 import 'package:voice_app/models/model_manager.dart';
@@ -27,7 +27,9 @@ class NativeNmtService implements NmtBackend {
   Isolate? _worker;
   SendPort? _workerSendPort;
   ReceivePort? _workerReceivePort;
-  Completer<void>? _readyCompleter;
+  StreamSubscription<dynamic>? _workerSub;
+  Completer<void>? _shutdownCompleter;
+  Future<void>? _releasing;
 
   ModelInfo? _currentModel;
 
@@ -57,7 +59,6 @@ class NativeNmtService implements NmtBackend {
     }
     await release();
 
-    _readyCompleter = Completer<void>();
     _workerReceivePort = ReceivePort();
 
     _worker = await Isolate.spawn(
@@ -72,7 +73,14 @@ class NativeNmtService implements NmtBackend {
 
     // Wait for the worker to signal it is ready, or forward any error.
     final completer = Completer<void>();
-    _workerReceivePort!.listen((message) {
+    _workerSub = _workerReceivePort!.listen((message) {
+      if (message == _kShutdownDone) {
+        if (_shutdownCompleter != null && !_shutdownCompleter!.isCompleted) {
+          _shutdownCompleter!.complete();
+        }
+        return;
+      }
+
       if (completer.isCompleted) return;
 
       // The first message is the _kReady signal (1); ignore it.
@@ -84,21 +92,22 @@ class NativeNmtService implements NmtBackend {
       if (message is SendPort) {
         _workerSendPort = message;
         _currentModel = modelInfo;
-        _readyCompleter?.complete();
-        _readyCompleter = null;
         completer.complete();
         return;
       }
 
       if (message is _WorkerError) {
-        _readyCompleter?.completeError(Exception(message.error));
-        _readyCompleter = null;
         completer.completeError(Exception(message.error));
         return;
       }
     });
 
-    await completer.future;
+    try {
+      await completer.future;
+    } catch (_) {
+      await release();
+      rethrow;
+    }
   }
 
   /// Translate [text] in the background isolate.
@@ -112,42 +121,71 @@ class NativeNmtService implements NmtBackend {
         : text;
 
     final replyPort = ReceivePort();
-    _workerSendPort!.send(_TranslateRequest(
-      text: sourceText,
-      replyPort: replyPort.sendPort,
-    ));
+    try {
+      _workerSendPort!.send(_TranslateRequest(
+        text: sourceText,
+        replyPort: replyPort.sendPort,
+      ));
 
-    final result = await replyPort.first;
-    if (result is _WorkerError) {
-      throw Exception(result.error);
+      final result = await replyPort.first;
+      if (result is _WorkerError) {
+        throw Exception(result.error);
+      }
+      if (result is Map) {
+        return TranslationResult(
+          text: (result['text'] ?? '').toString(),
+          inputTokens: (result['input_tokens'] ?? 0) as int,
+          encoderMs: (result['encoder_ms'] ?? 0).toDouble(),
+          decoderMs: (result['decoder_ms'] ?? 0).toDouble(),
+          decoderTokens: (result['decoder_tokens'] ?? 0) as int,
+        );
+      }
+      throw Exception('Unexpected response from NMT worker: $result');
+    } finally {
+      replyPort.close();
     }
-    if (result is Map) {
-      return TranslationResult(
-        text: (result['text'] ?? '').toString(),
-        inputTokens: (result['input_tokens'] ?? 0) as int,
-        encoderMs: (result['encoder_ms'] ?? 0).toDouble(),
-        decoderMs: (result['decoder_ms'] ?? 0).toDouble(),
-        decoderTokens: (result['decoder_tokens'] ?? 0) as int,
-      );
-    }
-    throw Exception('Unexpected response from NMT worker: $result');
   }
 
   /// Release the loaded model and terminate the background isolate.
   @override
   Future<void> release() async {
+    if (_releasing != null) return _releasing!;
+    if (_worker == null && _workerReceivePort == null) return;
+
+    _releasing = _doRelease();
+    try {
+      await _releasing;
+    } finally {
+      _releasing = null;
+    }
+  }
+
+  Future<void> _doRelease() async {
+    bool shutdownAcked = false;
     if (_workerSendPort != null) {
+      _shutdownCompleter = Completer<void>();
       try {
         _workerSendPort!.send(_kShutdown);
+        await _shutdownCompleter!.future.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () {},
+        );
+        shutdownAcked = _shutdownCompleter?.isCompleted ?? false;
       } catch (_) {}
+      _shutdownCompleter = null;
       _workerSendPort = null;
     }
+
+    await _workerSub?.cancel();
+    _workerSub = null;
     _workerReceivePort?.close();
     _workerReceivePort = null;
-    _worker?.kill(priority: Isolate.immediate);
+
+    _worker?.kill(
+      priority: shutdownAcked ? Isolate.beforeNextEvent : Isolate.immediate,
+    );
     _worker = null;
     _currentModel = null;
-    _readyCompleter = null;
   }
 
   /// Translate [text] with per-token streaming.
@@ -173,10 +211,15 @@ class NativeNmtService implements NmtBackend {
 
         replyPort.listen((message) {
           if (message is _WorkerError) {
-            controller.addError(Exception(message.error));
+            if (!controller.isClosed) {
+              controller.addError(Exception(message.error));
+              controller.close();
+            }
             replyPort.close();
           } else if (message is _StreamToken) {
-            controller.add(message.text);
+            if (!controller.isClosed) {
+              controller.add(message.text);
+            }
           } else if (message is Map) {
             _lastStreamResult = TranslationResult(
               text: (message['text'] ?? '').toString(),
@@ -185,10 +228,15 @@ class NativeNmtService implements NmtBackend {
               decoderMs: (message['decoder_ms'] ?? 0).toDouble(),
               decoderTokens: (message['decoder_tokens'] ?? 0) as int,
             );
-            controller.close();
+            if (!controller.isClosed) {
+              controller.close();
+            }
             replyPort.close();
           }
         });
+      },
+      onCancel: () {
+        replyPort.close();
       },
     );
 
@@ -211,6 +259,9 @@ const _kReady = 1;
 
 /// Sentinel sent to the worker to request shutdown.
 const _kShutdown = 2;
+
+/// Sentinel sent by the worker after native resources have been destroyed.
+const _kShutdownDone = 4;
 
 /// Initialisation message sent to the worker isolate.
 class _WorkerInit {
@@ -272,13 +323,23 @@ void _workerEntry(_WorkerInit init) {
   }
 }
 
+String _safeUtf8ToDart(Pointer<Utf8> ptr) {
+  if (ptr == nullptr) return '';
+  try {
+    return ptr.toDartString();
+  } catch (_) {
+    final units = ptr.cast<Uint8>();
+    int len = 0;
+    while (units[len] != 0) {
+      len++;
+    }
+    return utf8.decode(units.asTypedList(len), allowMalformed: true);
+  }
+}
+
 void _workerEntryInternal(_WorkerInit init) {
-  // Open the native library in this isolate.
-  // On iOS the static library is linked into the process image.
-  // On macOS DynamicLibrary.open is reference-counted so this is cheap.
-  final lib = Platform.isIOS
-      ? DynamicLibrary.process()
-      : DynamicLibrary.open('libopus_mt.dylib');
+  // Open the native library in this isolate via the plugin loader.
+  final lib = loadOpusMtLibrary();
 
   // Look up C functions.
   final createTranslator = lib
@@ -323,13 +384,19 @@ void _workerEntryInternal(_WorkerInit init) {
 
   // Create the translator handle.
   final dirPtr = init.modelDir.toNativeUtf8();
-  final handle =
-      createTranslator(dirPtr, init.maxLength, init.numThreads);
-  calloc.free(dirPtr);
+  final Pointer<Void> handle;
+  try {
+    handle = createTranslator(dirPtr, init.maxLength, init.numThreads);
+  } finally {
+    calloc.free(dirPtr);
+  }
 
   if (handle == nullptr || isReady(handle) == 0) {
     final errPtr = lastError();
-    final err = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+    final err = errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
+    if (handle != nullptr) {
+      destroyTranslator(handle);
+    }
     init.sendPort.send(_WorkerError('Failed to create translator: $err'));
     return;
   }
@@ -343,23 +410,24 @@ void _workerEntryInternal(_WorkerInit init) {
   requestPort.listen((message) {
     if (message == _kShutdown) {
       destroyTranslator(handle);
+      init.sendPort.send(_kShutdownDone);
       requestPort.close();
       return;
     }
 
     if (message is _TranslateRequest) {
+      Pointer<Utf8>? textPtr;
+      Pointer<Utf8> resultPtr = nullptr;
       try {
-        final textPtr = message.text.toNativeUtf8();
-        final resultPtr = translate(handle, textPtr);
-        calloc.free(textPtr);
+        textPtr = message.text.toNativeUtf8();
+        resultPtr = translate(handle, textPtr);
 
         if (resultPtr == nullptr) {
           final errPtr = lastError();
-          final err = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+          final err = errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
           message.replyPort.send(_WorkerError(err));
         } else {
-          final resultStr = resultPtr.toDartString();
-          freeString(resultPtr);
+          final resultStr = _safeUtf8ToDart(resultPtr);
           try {
             final jsonMap = jsonDecode(resultStr) as Map<String, dynamic>;
             message.replyPort.send(jsonMap);
@@ -375,31 +443,37 @@ void _workerEntryInternal(_WorkerInit init) {
         }
       } catch (e) {
         message.replyPort.send(_WorkerError(e.toString()));
+      } finally {
+        if (textPtr != null) calloc.free(textPtr);
+        if (resultPtr != nullptr) freeString(resultPtr);
       }
     }
 
     if (message is _TranslateStreamRequest) {
+      NativeCallable<_WorkerTokenCallback>? callback;
+      Pointer<Utf8>? textPtr;
+      Pointer<Utf8> resultPtr = nullptr;
       try {
         // Create a NativeCallable that C++ will invoke for each token.
-        final callback = NativeCallable<_WorkerTokenCallback>.isolateLocal(
+        callback = NativeCallable<_WorkerTokenCallback>.isolateLocal(
           (Pointer<Utf8> tokenPtr, Pointer<Void> _) {
-            final partialText = tokenPtr.toDartString();
-            message.replyPort.send(_StreamToken(partialText));
+            try {
+              final partialText = _safeUtf8ToDart(tokenPtr);
+              message.replyPort.send(_StreamToken(partialText));
+            } catch (_) {}
           },
         );
 
-        final textPtr = message.text.toNativeUtf8();
-        final resultPtr = translateStreaming(
+        textPtr = message.text.toNativeUtf8();
+        resultPtr = translateStreaming(
             handle, textPtr, callback.nativeFunction, nullptr);
-        calloc.free(textPtr);
 
         if (resultPtr == nullptr) {
           final errPtr = lastError();
-          final err = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+          final err = errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
           message.replyPort.send(_WorkerError(err));
         } else {
-          final resultStr = resultPtr.toDartString();
-          freeString(resultPtr);
+          final resultStr = _safeUtf8ToDart(resultPtr);
           try {
             final jsonMap = jsonDecode(resultStr) as Map<String, dynamic>;
             message.replyPort.send(jsonMap);
@@ -412,10 +486,12 @@ void _workerEntryInternal(_WorkerInit init) {
             });
           }
         }
-
-        callback.close();
       } catch (e) {
         message.replyPort.send(_WorkerError(e.toString()));
+      } finally {
+        if (textPtr != null) calloc.free(textPtr);
+        if (resultPtr != nullptr) freeString(resultPtr);
+        callback?.close();
       }
     }
   });

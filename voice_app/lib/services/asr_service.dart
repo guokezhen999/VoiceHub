@@ -213,9 +213,9 @@ class AsrService {
   static Map<String, dynamic> buildAudioPipelineConfig(String sileroModelPath) => {
         'vad': {
           'model': sileroModelPath,
-          'threshold': VadSettings.simulstMode.threshold,
-          'min_silence_duration': VadSettings.simulstMode.minSilenceDuration,
-          'min_speech_duration': VadSettings.simulstMode.minSpeechDuration,
+          'threshold': VadSettings.generalMode.threshold,
+          'min_silence_duration': VadSettings.generalMode.minSilenceDuration,
+          'min_speech_duration': VadSettings.generalMode.minSpeechDuration,
           'window_size': 512,
           'max_speech_duration': 20.0,
           'sample_rate': 16000,
@@ -376,15 +376,15 @@ class _AsrShutdownRequest {
   _AsrShutdownRequest({required this.replyPort});
 }
 
-void _asrWorkerEntry(_AsrWorkerInit init) {
+Future<void> _asrWorkerEntry(_AsrWorkerInit init) async {
   try {
-    _asrWorkerEntryInternal(init);
+    await _asrWorkerEntryInternal(init);
   } catch (e, st) {
     init.sendPort.send(_AsrWorkerError('ASR worker isolate init failed: $e\n$st'));
   }
 }
 
-void _asrWorkerEntryInternal(_AsrWorkerInit init) async {
+Future<void> _asrWorkerEntryInternal(_AsrWorkerInit init) async {
   await VoiceEngineBridge.init();
 
   Pointer<Void>? handle;

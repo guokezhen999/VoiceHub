@@ -49,9 +49,10 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
   late final AudioRecorder _audioRecorder;
   late final AudioPlayer _audioPlayer;
 
-  // Stream Subscriptions for Recording
+  // Stream Subscriptions for Recording & Playback
   StreamSubscription<RecordState>? _recordSub;
   StreamSubscription<Uint8List>? _audioStreamSub;
+  StreamSubscription<PlayerState>? _playerStateSub;
 
   // ASR Engine State
   final AsrService _asr = AsrService();
@@ -136,14 +137,17 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     _audioPlayer = AudioPlayer();
 
     _recordSub = _audioRecorder.onStateChanged().listen((recordState) {
+      if (!mounted) return;
       setState(() {
         _isRecording = recordState == RecordState.record;
       });
     });
 
-    _audioPlayer.onPlayerStateChanged.listen((state) {
+    _playerStateSub = _audioPlayer.onPlayerStateChanged.listen((state) {
       if (state == PlayerState.completed || state == PlayerState.stopped) {
-        _playCompleter?.complete();
+        if (_playCompleter != null && !_playCompleter!.isCompleted) {
+          _playCompleter!.complete();
+        }
         _playCompleter = null;
       }
     });
@@ -154,18 +158,24 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
 
   @override
   void dispose() {
-    _deinitializeAll();
+    ModelManager.changeNotifier.removeListener(_loadModels);
     _recordSub?.cancel();
     _audioStreamSub?.cancel();
+    _playerStateSub?.cancel();
+    if (_playCompleter != null && !_playCompleter!.isCompleted) {
+      _playCompleter!.complete();
+    }
+    _playCompleter = null;
+    _deinitializeAll();
     _audioRecorder.dispose();
     _audioPlayer.dispose();
-    ModelManager.changeNotifier.removeListener(_loadModels);
     super.dispose();
   }
 
   bool _isRecording = false;
 
   Future<void> _loadModels() async {
+    if (!mounted) return;
     setState(() {
       _loadingModels = true;
     });
@@ -175,6 +185,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     final llms = await ModelManager.getModels('llm');
     final ttss = await ModelManager.getModels('tts');
 
+    if (!mounted) return;
     setState(() {
       _allAsrModels = asrs;
       _allNmtModels = nmts;
@@ -238,10 +249,13 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     _ttsQueue.clear();
     _isProcessingTtsQueue = false;
     _isTtsPlaying = false;
-    _playCompleter?.complete();
+    if (_playCompleter != null && !_playCompleter!.isCompleted) {
+      _playCompleter!.complete();
+    }
     _playCompleter = null;
     _cascadeSegments.clear();
     _currentTranslatingIndex = -1;
+    if (!mounted) return;
     setState(() {
       _pipelineStatus = "Ready (Not Initialized)";
       _currentStep = 0;
@@ -299,7 +313,8 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
   }
 
   Future<void> _initializeAllEngines() async {
-    _deinitializeAll();
+    await _deinitializeAll();
+    if (!mounted) return;
 
     // 1. Initialize ASR
     if (_selectedAsrModel == null) {
@@ -311,11 +326,16 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     setState(() => _isInitializingASR = true);
     try {
       await _asr.initialize(_selectedAsrModel!);
+      if (!mounted) {
+        await _deinitializeAll();
+        return;
+      }
 
       setState(() {
         _isInitializingASR = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isInitializingASR = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('ASR Initialization Failed: $e')),
@@ -339,9 +359,15 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           sourceLang: _selectedSourceLang,
           targetLang: _selectedTargetLang,
         );
+        if (!mounted) {
+          await _deinitializeAll();
+          return;
+        }
         setState(() => _isInitializingMT = false);
       } catch (e) {
+        await _nmtBackend?.release();
         _nmtBackend = null;
+        if (!mounted) return;
         setState(() => _isInitializingMT = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('LLM Initialization Failed: $e')),
@@ -359,9 +385,15 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       try {
         _nmtBackend = NativeNmtService();
         await _nmtBackend!.loadModel(_selectedNmtModel!);
+        if (!mounted) {
+          await _deinitializeAll();
+          return;
+        }
         setState(() => _isInitializingMT = false);
       } catch (e) {
+        await _nmtBackend?.release();
         _nmtBackend = null;
+        if (!mounted) return;
         setState(() => _isInitializingMT = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Opus MT Initialization Failed: $e')),
@@ -381,6 +413,10 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       setState(() => _isInitializingTTS = true);
       try {
         await _ttsService.initialize(_selectedTtsModel!);
+        if (!mounted) {
+          await _deinitializeAll();
+          return;
+        }
 
         setState(() {
           _selectedSpeakerId = 0;
@@ -389,6 +425,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           _isConfigExpanded = false;
         });
       } catch (e) {
+        if (!mounted) return;
         setState(() => _isInitializingTTS = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('TTS Initialization Failed: $e')),
@@ -402,6 +439,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       });
     }
 
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(_useTts
@@ -431,6 +469,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         await _audioPlayer.stop();
 
         await _asr.reset();
+        if (!mounted) return;
 
         setState(() {
           _asrText = _sentences.join(" ");
@@ -477,6 +516,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
   /// Process a poll result from the voice_engine pipeline: append finalized
   /// sentences to the cascade pipeline and update the live ASR display.
   void _onAsrPoll(VoiceEnginePollResult r) {
+    if (!mounted) return;
     for (int i = 0; i < r.finalized.length; i++) {
       final f = r.finalized[i];
       var text = AsrService.stripLeadingPuncs(f);
@@ -559,6 +599,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       _currentAsrResult = "";
       final fullText = _sentences.join(" ").trim();
 
+      if (!mounted) return;
       setState(() {
         _asrText = fullText;
         _isRecording = false;
@@ -589,6 +630,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     _isProcessingQueue = true;
 
     while (_sentenceQueue.isNotEmpty) {
+      if (!mounted) break;
       final entry = _sentenceQueue.removeAt(0);
       final sentence = entry['text'] as String;
       final segIdx = entry['index'] as int;
@@ -600,9 +642,12 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
 
       String translatedText = "";
       try {
-        final Stream<String> translationStream = _nmtBackend!.translateStream(sentence);
+        final backend = _nmtBackend;
+        if (backend == null) break;
+        final Stream<String> translationStream = backend.translateStream(sentence);
 
         await for (final partial in translationStream) {
+          if (!mounted) break;
           translatedText = partial;
           setState(() {
             _mtText = partial;
@@ -611,8 +656,9 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
             }
           });
         }
+        if (!mounted) break;
 
-        final timing = _nmtBackend!.lastStreamTiming;
+        final timing = backend.lastStreamTiming;
         if (timing != null) {
           setState(() {
             _mtInputTokens = timing.inputTokens;
@@ -622,6 +668,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           });
         }
       } catch (e) {
+        if (!mounted) break;
         setState(() {
           _mtText = "Translation error: $e";
           if (segIdx < _cascadeSegments.length) {
@@ -635,23 +682,28 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       if (finalizedTranslation.isEmpty) continue;
 
       // Finalize segment MT
-      if (segIdx < _cascadeSegments.length) {
+      if (mounted && segIdx < _cascadeSegments.length) {
         setState(() {
           _cascadeSegments[segIdx].mt = finalizedTranslation;
         });
       }
 
       // Enqueue to independent TTS queue (non-blocking)
-      if (_useTts) {
+      if (_useTts && mounted) {
         _ttsQueue.add(finalizedTranslation);
         _processTtsQueue(); // fire-and-forget
       }
     }
 
-    setState(() {
+    if (mounted) {
+      setState(() {
+        _isProcessingQueue = false;
+        _currentTranslatingIndex = -1;
+      });
+    } else {
       _isProcessingQueue = false;
       _currentTranslatingIndex = -1;
-    });
+    }
 
     _checkAndSaveHistory();
   }
@@ -662,6 +714,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     _isProcessingTtsQueue = true;
 
     while (_ttsQueue.isNotEmpty) {
+      if (!mounted) break;
       final text = _ttsQueue.removeAt(0);
 
       setState(() {
@@ -679,6 +732,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           prefix: 'tts-cascade',
           suffix: '-sid-$_selectedSpeakerId-speed-${_ttsSpeed.toStringAsFixed(1)}',
         );
+        if (!mounted) break;
 
         setState(() {
           _ttsElapsedSec = result.elapsedSec;
@@ -690,32 +744,50 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
 
         _playCompleter = Completer<void>();
         await _audioPlayer.play(DeviceFileSource(result.wavPath));
-        await _playCompleter!.future;
+        await _playCompleter?.future;
 
-        setState(() {
+        if (mounted) {
+          setState(() {
+            _isTtsPlaying = false;
+          });
+        } else {
           _isTtsPlaying = false;
-        });
+        }
       } catch (e) {
-        setState(() {
-          _pipelineStatus = "TTS error: $e";
+        if (mounted) {
+          setState(() {
+            _pipelineStatus = "TTS error: $e";
+            _isTtsPlaying = false;
+          });
+        } else {
           _isTtsPlaying = false;
-        });
+        }
       }
     }
 
-    setState(() {
+    if (mounted) {
+      setState(() {
+        _isProcessingTtsQueue = false;
+        _isTtsPlaying = false;
+        if (!_isRecording && !_isProcessingQueue) {
+          _pipelineStatus = "Ready";
+        }
+      });
+    } else {
       _isProcessingTtsQueue = false;
       _isTtsPlaying = false;
-      if (!_isRecording && !_isProcessingQueue) {
-        _pipelineStatus = "Ready";
-      }
-    });
+    }
   }
 
   /// Stop all TTS playback and clear the queue.
   Future<void> _stopTts() async {
     _ttsQueue.clear();
     await _audioPlayer.stop();
+    if (_playCompleter != null && !_playCompleter!.isCompleted) {
+      _playCompleter!.complete();
+    }
+    _playCompleter = null;
+    if (!mounted) return;
     setState(() {
       _isProcessingTtsQueue = false;
       _isTtsPlaying = false;
@@ -746,6 +818,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         prefix: 'tts-cascade',
         suffix: '-sid-$_selectedSpeakerId-speed-${_ttsSpeed.toStringAsFixed(1)}',
       );
+      if (!mounted) return;
 
       setState(() {
         _ttsElapsedSec = result.elapsedSec;
@@ -756,6 +829,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
 
       await _audioPlayer.play(DeviceFileSource(result.wavPath));
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _currentStep = 0;
         _pipelineStatus = "TTS Synthesis Error: $e";
@@ -896,7 +970,9 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       _ttsQueue.clear();
       _isProcessingTtsQueue = false;
       _isTtsPlaying = false;
-      _playCompleter?.complete();
+      if (_playCompleter != null && !_playCompleter!.isCompleted) {
+        _playCompleter!.complete();
+      }
       _playCompleter = null;
       _mtInputTokens = null;
       _mtEncoderMs = null;

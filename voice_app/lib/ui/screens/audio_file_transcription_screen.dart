@@ -35,6 +35,9 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
   final AsrService _asr = AsrService();
   NmtBackend? _nmtBackend;
   late final AudioPlayer _audioPlayer;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<Duration>? _durationSub;
+  StreamSubscription<PlayerState>? _playerStateSub;
   final ScrollController _subtitlesScrollController = ScrollController();
 
   // Model Lists
@@ -91,7 +94,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
     super.initState();
     _audioPlayer = AudioPlayer();
     
-    _audioPlayer.onPositionChanged.listen((pos) {
+    _positionSub = _audioPlayer.onPositionChanged.listen((pos) {
       if (mounted) {
         setState(() {
           _playbackPosition = pos;
@@ -100,7 +103,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
       }
     });
 
-    _audioPlayer.onDurationChanged.listen((dur) {
+    _durationSub = _audioPlayer.onDurationChanged.listen((dur) {
       if (mounted) {
         setState(() {
           _playbackDuration = dur;
@@ -108,7 +111,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
       }
     });
 
-    _audioPlayer.onPlayerStateChanged.listen((state) {
+    _playerStateSub = _audioPlayer.onPlayerStateChanged.listen((state) {
       if (mounted) {
         setState(() {
           _playerState = state;
@@ -123,6 +126,9 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
   @override
   void dispose() {
     ModelManager.changeNotifier.removeListener(_loadModels);
+    _positionSub?.cancel();
+    _durationSub?.cancel();
+    _playerStateSub?.cancel();
     _audioPlayer.stop();
     _deinitializeAll();
     _audioPlayer.dispose();
@@ -198,6 +204,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
     _asr.deinitialize();
     await _nmtBackend?.release();
     _nmtBackend = null;
+    if (!mounted) return;
     setState(() {
       _selectedFilePath = null;
       _selectedFileName = null;
@@ -209,6 +216,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
   Future<void> _deinitializeMt() async {
     await _nmtBackend?.release();
     _nmtBackend = null;
+    if (!mounted) return;
     setState(() {
       _selectedFilePath = null;
       _selectedFileName = null;
@@ -259,7 +267,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
           final needReload = llmBackend == null ||
               llmBackend.currentModel?.path != _selectedLlmModel!.path;
           if (needReload) {
-            _nmtBackend?.release();
+            await _nmtBackend?.release();
             _nmtBackend = LlamaNmtService();
             await _nmtBackend!.loadModel(
               _selectedLlmModel!,
@@ -267,35 +275,41 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
               targetLang: _selectedTargetLang,
             );
           } else {
-            await llmBackend!.setLanguages(_selectedSourceLang, _selectedTargetLang);
+            await llmBackend.setLanguages(_selectedSourceLang, _selectedTargetLang);
           }
         } else {
-          if (_nmtBackend == null || _nmtBackend is! NativeNmtService) {
-            _nmtBackend?.release();
+          final nativeBackend = _nmtBackend is NativeNmtService
+              ? _nmtBackend as NativeNmtService
+              : null;
+          final needReload = nativeBackend == null ||
+              nativeBackend.currentModel?.path != _selectedNmtModel!.path;
+          if (needReload) {
+            await _nmtBackend?.release();
             _nmtBackend = NativeNmtService();
             await _nmtBackend!.loadModel(_selectedNmtModel!);
           }
         }
       }
 
+      if (!mounted) {
+        await _deinitializeAll();
+        return;
+      }
       setState(() {
         _isProcessing = false;
         _isConfigExpanded = false;
       });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Models loaded successfully! You can now pick a media file.'), backgroundColor: Colors.green),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Models loaded successfully! You can now pick a media file.'), backgroundColor: Colors.green),
+      );
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isProcessing = false;
       });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to load models: $e'), backgroundColor: Colors.red),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to load models: $e'), backgroundColor: Colors.red),
+      );
     }
   }
 
@@ -304,14 +318,13 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
       _isProcessing = true;
     });
     await _deinitializeAll();
+    if (!mounted) return;
     setState(() {
       _isProcessing = false;
     });
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Models released.')),
-      );
-    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Models released.')),
+    );
   }
 
   void _applyLlmLanguages() {
@@ -412,6 +425,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
           path = safePath;
         }
 
+        if (!mounted) return;
         setState(() {
           _isProcessing = true;
           _processProgress = 0.0;
@@ -425,6 +439,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
           throw Exception("Could not read/decode audio file or file is empty.");
         }
 
+        if (!mounted) return;
         setState(() {
           _selectedFilePath = path;
           _selectedFileName = result.files.single.name;
@@ -454,6 +469,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
         );
       }
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isProcessing = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -532,8 +548,10 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
         final chunk = samples.sublist(i, end);
 
         final pollResult = await _asr.acceptAndPoll(chunk);
+        if (!mounted) break;
 
         await _handlePollResult(pollResult);
+        if (!mounted) break;
 
         // Update real-time partial transcription
         if (pollResult.partial != _partialText) {
@@ -563,9 +581,12 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
       // Flush VAD tail
       if (mounted && _isProcessing) {
         final lastPoll = await _asr.flushAndPoll();
-        await _handlePollResult(lastPoll);
+        if (mounted) {
+          await _handlePollResult(lastPoll);
+        }
       }
 
+      if (!mounted) return;
       // ASR completed!
       final double asrElapsed = _processingStopwatch!.elapsedMilliseconds / 1000.0;
       setState(() {
@@ -583,6 +604,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
       }
 
       _processingStopwatch!.stop();
+      if (!mounted) return;
       final double totalElapsed = _processingStopwatch!.elapsedMilliseconds / 1000.0;
 
       setState(() {
@@ -621,6 +643,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
         }
       }
 
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Transcription & Translation complete!'),
@@ -629,6 +652,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
       );
     } catch (e) {
       _processingStopwatch?.stop();
+      if (!mounted) return;
       setState(() => _isProcessing = false);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -640,7 +664,7 @@ class _AudioFileTranscriptionScreenState extends State<AudioFileTranscriptionScr
   }
 
   Future<void> _handlePollResult(VoiceEnginePollResult r) async {
-    if (r.segments.isEmpty) return;
+    if (!mounted || r.segments.isEmpty) return;
 
     for (final seg in r.segments) {
       var text = AsrService.stripLeadingPuncs(seg.text);

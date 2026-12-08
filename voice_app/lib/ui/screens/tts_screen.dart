@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:voice_app/models/model_manager.dart';
@@ -19,6 +20,7 @@ class _TtsScreenState extends State<TtsScreen> {
   final TextEditingController _logsController = TextEditingController();
 
   late final AudioPlayer _audioPlayer;
+  StreamSubscription<PlayerState>? _playerStateSub;
   final TtsService _ttsService = TtsService();
   double _speed = 1.0;
   bool _isSpeaking = false;
@@ -35,7 +37,8 @@ class _TtsScreenState extends State<TtsScreen> {
   void initState() {
     super.initState();
     _audioPlayer = AudioPlayer();
-    _audioPlayer.onPlayerStateChanged.listen((state) {
+    _playerStateSub = _audioPlayer.onPlayerStateChanged.listen((state) {
+      if (!mounted) return;
       setState(() {
         _isSpeaking = state == PlayerState.playing;
       });
@@ -45,10 +48,12 @@ class _TtsScreenState extends State<TtsScreen> {
   }
 
   Future<void> _loadModels() async {
+    if (!mounted) return;
     setState(() {
       _loadingModels = true;
     });
     final models = await ModelManager.getModels('tts');
+    if (!mounted) return;
     setState(() {
       _allModels = models;
       _loadingModels = false;
@@ -126,13 +131,16 @@ class _TtsScreenState extends State<TtsScreen> {
 
     try {
       await _ttsService.initialize(_selectedModel!);
+      if (!mounted) {
+        _ttsService.deinitialize();
+        return;
+      }
 
       setState(() {
         _selectedSpeakerId = 0;
         _isConfigExpanded = false;
       });
 
-      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('TTS Engine initialized: ${_selectedModel!.name}')),
       );
@@ -143,9 +151,11 @@ class _TtsScreenState extends State<TtsScreen> {
         SnackBar(content: Text('Failed to initialize TTS: $e')),
       );
     } finally {
-      setState(() {
-        _isInitializing = false;
-      });
+      if (mounted) {
+        setState(() {
+          _isInitializing = false;
+        });
+      }
     }
   }
 
@@ -153,7 +163,7 @@ class _TtsScreenState extends State<TtsScreen> {
     if (!_ttsService.isInitialized) {
       await _initializeEngine();
     }
-    if (_ttsService.tts == null) return;
+    if (!mounted || _ttsService.tts == null) return;
 
     final text = _textController.text.trim();
     if (text.isEmpty) {
@@ -168,6 +178,7 @@ class _TtsScreenState extends State<TtsScreen> {
     try {
       _logsController.value = const TextEditingValue(text: 'Synthesizing...');
       await _audioPlayer.stop();
+      if (!mounted) return;
 
       int chunkCount = 0;
 
@@ -180,17 +191,20 @@ class _TtsScreenState extends State<TtsScreen> {
         suffix: '-sid-$sid-speed-${_speed.toStringAsFixed(1)}',
         onProgress: (samples, progress) {
           chunkCount++;
-          setState(() {
-            _logsController.value = TextEditingValue(
-              text: 'Synthesizing...\n'
-                  ' - Generated Chunk #$chunkCount\n'
-                  ' - Chunk Size: ${samples.length} samples\n'
-                  ' - Progressive Progress: ${(progress * 100).toStringAsFixed(1)}%\n',
-            );
-          });
-          return 1; // 1 to continue generation
+          if (mounted) {
+            setState(() {
+              _logsController.value = TextEditingValue(
+                text: 'Synthesizing...\n'
+                    ' - Generated Chunk #$chunkCount\n'
+                    ' - Chunk Size: ${samples.length} samples\n'
+                    ' - Progressive Progress: ${(progress * 100).toStringAsFixed(1)}%\n',
+              );
+            });
+          }
+          return mounted ? 1 : 0; // 1 to continue generation
         },
       );
+      if (!mounted) return;
 
       setState(() {
         _logsController.value = TextEditingValue(
@@ -205,7 +219,9 @@ class _TtsScreenState extends State<TtsScreen> {
       await _audioPlayer.play(DeviceFileSource(result.wavPath));
     } catch (e) {
       debugPrint('TTS speak error: $e');
-      _logsController.value = TextEditingValue(text: 'Error: $e');
+      if (mounted) {
+        _logsController.value = TextEditingValue(text: 'Error: $e');
+      }
     }
   }
 
@@ -749,6 +765,9 @@ class _TtsScreenState extends State<TtsScreen> {
   @override
   void dispose() {
     ModelManager.changeNotifier.removeListener(_loadModels);
+    _playerStateSub?.cancel();
+    _textController.dispose();
+    _logsController.dispose();
     _ttsService.deinitialize();
     _audioPlayer.dispose();
     super.dispose();

@@ -50,6 +50,7 @@ class NmtWorkerInit {
   final SendPort sendPort;
   final String modelPath; // For LLM: .gguf path; for Marian: model dir
   final int numBeams;     // Marian only
+  final int nCtx;         // Llama only
   final int maxLength;
   final int numThreads;
   final int nGpuLayers;   // Llama only (-1 = all)
@@ -59,6 +60,7 @@ class NmtWorkerInit {
     required this.sendPort,
     required this.modelPath,
     this.numBeams = 1,
+    this.nCtx = 2048,
     this.maxLength = 512,
     this.numThreads = 4,
     this.nGpuLayers = -1,

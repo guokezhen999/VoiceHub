@@ -398,10 +398,15 @@ bool OnnxStreamingEncoder::RunSession(const float* features, int32_t num_frames,
     if (embed_shape.size() >= 2) t = embed_shape[1];
     if (t <= 0) t = 1;
 
+    const size_t expected_elems = static_cast<size_t>(t) * static_cast<size_t>(llm_dim_);
+    if (embed_info.GetElementCount() < expected_elems) {
+      if (error) *error = "ONNX embedding output smaller than expected";
+      return false;
+    }
     const size_t old_frames = static_cast<size_t>(total_embed_frames_);
     embed_storage_.resize((old_frames + static_cast<size_t>(t)) * llm_dim_);
     std::memcpy(embed_storage_.data() + old_frames * llm_dim_, embed_data,
-                static_cast<size_t>(t) * llm_dim_ * sizeof(float));
+                expected_elems * sizeof(float));
     total_embed_frames_ += static_cast<int32_t>(t);
     if (embed_frames_per_step_ > 0 &&
         static_cast<int32_t>(t) != embed_frames_per_step_ && DebugEnabled()) {
@@ -410,8 +415,18 @@ bool OnnxStreamingEncoder::RunSession(const float* features, int32_t num_frames,
                    static_cast<long long>(t), embed_frames_per_step_);
     }
 
+    if (outputs.size() - 1 > state_input_names_.size()) {
+      if (error) {
+        *error = "ONNX state outputs (" + std::to_string(outputs.size() - 1) +
+                 ") exceed state_input_names (" +
+                 std::to_string(state_input_names_.size()) + ")";
+      }
+      return false;
+    }
     for (size_t i = 1; i < outputs.size(); ++i) {
-      const std::string& state_name = state_input_names_[i - 1];
+      const size_t state_idx = i - 1;
+      if (state_idx >= state_input_names_.size()) break;
+      const std::string& state_name = state_input_names_[state_idx];
       auto type = outputs[i].GetTensorTypeAndShapeInfo().GetElementType();
       if (type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
         float* data = outputs[i].GetTensorMutableData<float>();

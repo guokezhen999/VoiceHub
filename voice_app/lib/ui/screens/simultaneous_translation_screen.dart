@@ -85,6 +85,7 @@ class _SimultaneousTranslationScreenState
     _outputScrollController.addListener(_onScroll);
     _audioRecorder = AudioRecorder();
     _recordSub = _audioRecorder.onStateChanged().listen((state) {
+      if (!mounted) return;
       setState(() => _recordState = state);
     });
     _loadModels();
@@ -106,8 +107,10 @@ class _SimultaneousTranslationScreenState
   }
 
   Future<void> _loadModels() async {
+    if (!mounted) return;
     setState(() => _loadingModels = true);
     final models = await ModelManager.getModels('simulst');
+    if (!mounted) return;
     setState(() {
       _models = models;
       _loadingModels = false;
@@ -154,6 +157,10 @@ class _SimultaneousTranslationScreenState
         vadMinSilenceDuration: VadSettings.simulstMode.minSilenceDuration,
         vadMinSpeechDuration: VadSettings.simulstMode.minSpeechDuration,
       );
+      if (!mounted) {
+        await _simulst.deinitialize();
+        return;
+      }
       setState(() {
         _isConfigExpanded = false;
         _segments.clear();
@@ -161,11 +168,9 @@ class _SimultaneousTranslationScreenState
         _partialTranslation = '';
         _updateDisplays();
       });
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Engine initialized: ${_selectedModel!.name}')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Engine initialized: ${_selectedModel!.name}')),
+      );
     } catch (e) {
       _simulst.deinitialize();
       if (mounted) {
@@ -213,6 +218,7 @@ class _SimultaneousTranslationScreenState
       return;
     }
     if (!await _audioRecorder.hasPermission()) {
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Microphone permission is required.')),
       );
@@ -223,6 +229,7 @@ class _SimultaneousTranslationScreenState
       _sessionAudioChunks.clear();
       _recordedSampleCount = 0;
       await _simulst.reset();
+      if (!mounted) return;
       setState(() {
         _currentSessionStartIndex = _segments.length;
         _partialTranscript = '';
@@ -262,9 +269,12 @@ class _SimultaneousTranslationScreenState
 
     if (_simulst.handle != null) {
       final pollResult = await _simulst.flushAndPoll();
-      _onPoll(pollResult);
+      if (mounted) {
+        _onPoll(pollResult);
+      }
     }
 
+    if (!mounted) return;
     setState(() {
       if (_partialTranscript.isNotEmpty || _partialTranslation.isNotEmpty) {
         final segEnd = _recordedSampleCount / 16000.0;
@@ -285,6 +295,7 @@ class _SimultaneousTranslationScreenState
   }
 
   void _onPoll(SimulstPollResult r) {
+    if (!mounted) return;
     setState(() {
       if (r.segments.isNotEmpty) {
         for (final seg in r.segments) {
@@ -511,7 +522,7 @@ class _SimultaneousTranslationScreenState
 
       if (shouldScroll) {
         Future.delayed(const Duration(milliseconds: 50), () {
-          if (_outputScrollController.hasClients) {
+          if (mounted && _outputScrollController.hasClients) {
             _outputScrollController.animateTo(
               _outputScrollController.position.maxScrollExtent,
               duration: const Duration(milliseconds: 200),

@@ -9,10 +9,23 @@
 #include <cstring>
 #include <algorithm>
 #include <chrono>
+#include <mutex>
 #include <vector>
 #include <string>
 #include <stdexcept>
 #include <regex>
+
+namespace {
+
+std::once_flag g_llama_translator_backend_once;
+
+void EnsureLlamaBackendInit() {
+    std::call_once(g_llama_translator_backend_once, []() {
+        llama_backend_init();
+    });
+}
+
+}  // namespace
 
 // ---------------------------------------------------------------------------
 // Detect Hunyuan Hy-MT / Hy-MT2 translation models from model path.
@@ -81,6 +94,13 @@ LlamaTranslator::~LlamaTranslator() {
 }
 
 bool LlamaTranslator::Init(const LlamaConfig& config) {
+    EnsureLlamaBackendInit();
+
+    if (sampler_) { llama_sampler_free(sampler_); sampler_ = nullptr; }
+    if (ctx_)     { llama_free(ctx_);             ctx_ = nullptr; }
+    if (model_)   { llama_model_free(model_);     model_ = nullptr; }
+    vocab_ = nullptr;
+
     config_ = config;
 
     // Load model
@@ -98,11 +118,14 @@ bool LlamaTranslator::Init(const LlamaConfig& config) {
     vocab_ = llama_model_get_vocab(model_);
 
     // Create context
+    const int32_t n_threads = config_.n_threads > 0 ? config_.n_threads : 4;
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx   = config_.n_ctx;
     ctx_params.n_batch = config_.n_batch;
     ctx_params.n_ubatch = config_.n_batch;
     ctx_params.n_seq_max = 2; // Support parallel sequences for static KV cache injection
+    ctx_params.n_threads = n_threads;
+    ctx_params.n_threads_batch = n_threads;
 
     ctx_ = llama_init_from_model(model_, ctx_params);
     if (!ctx_) {
@@ -111,6 +134,7 @@ bool LlamaTranslator::Init(const LlamaConfig& config) {
         model_ = nullptr;
         return false;
     }
+    llama_set_n_threads(ctx_, n_threads, n_threads);
 
     // Cache EOS token
     eos_token_ = llama_vocab_eos(vocab_);
@@ -173,13 +197,13 @@ std::string LlamaTranslator::GetChatTemplate() const {
             int val_len = llama_model_meta_val_str_by_index(
                 model_, i, val_buf.data(), static_cast<int>(val_buf.size()));
             if (val_len < 0) continue;
-            if (val_len > static_cast<int>(val_buf.size())) {
-                val_buf.resize(val_len);
+            if (val_len >= static_cast<int>(val_buf.size())) {
+                val_buf.resize(static_cast<size_t>(val_len) + 1);
                 val_len = llama_model_meta_val_str_by_index(
                     model_, i, val_buf.data(), static_cast<int>(val_buf.size()));
             }
             if (val_len > 0) {
-                return std::string(val_buf.data(), val_len);
+                return std::string(val_buf.data(), static_cast<size_t>(val_len));
             }
             break;
         }
@@ -276,8 +300,16 @@ std::string LlamaTranslator::BuildPrompt(const std::string& source_text) {
             sys_msg.data(), 1,
             false,          // add_ass = false
             sys_buf.data(), static_cast<int>(sys_buf.size()));
+        if (sys_n >= static_cast<int>(sys_buf.size())) {
+            sys_buf.resize(static_cast<size_t>(sys_n) + 1);
+            sys_n = llama_chat_apply_template(
+                template_str.c_str(),
+                sys_msg.data(), 1,
+                false,          // add_ass = false
+                sys_buf.data(), static_cast<int>(sys_buf.size()));
+        }
         if (sys_n > 0) {
-            std::string sys_prompt_str(sys_buf.data(), sys_n);
+            std::string sys_prompt_str(sys_buf.data(), static_cast<size_t>(sys_n));
             last_tokens_ = LlamaTokenizer(vocab_).Encode(sys_prompt_str, true);
         } else {
             last_tokens_.clear();
@@ -301,16 +333,20 @@ std::string LlamaTranslator::BuildPrompt(const std::string& source_text) {
         error_ = "llama_chat_apply_template failed";
         return "";
     }
-    if (n > buf_size) {
-        buf.resize(n);
+    if (n >= static_cast<int>(buf.size())) {
+        buf.resize(static_cast<size_t>(n) + 1);
         n = llama_chat_apply_template(
             template_str.c_str(),
             messages.data(), static_cast<int>(messages.size()),
             true,
             buf.data(), static_cast<int>(buf.size()));
+        if (n < 0) {
+            error_ = "llama_chat_apply_template failed on retry";
+            return "";
+        }
     }
 
-    std::string prompt(buf.data(), n);
+    std::string prompt(buf.data(), static_cast<size_t>(n));
 
     if (!config_.enable_thinking && !IsHunyuanMtModel(config_.model_path)) {
         // Append official Qwen3 empty thinking block to bypass reasoning mode
@@ -330,8 +366,17 @@ std::string LlamaTranslator::BuildPrompt(const std::string& source_text) {
 LlamaTranslator::DecodeResult
 LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
                            TokenCallback on_token) {
-    DecodeResult result;
-    result.tokens.reserve(config_.max_tokens);
+    DecodeResult result{};
+    result.tokens.reserve(config_.max_tokens > 0 ? static_cast<size_t>(config_.max_tokens) : 0);
+
+    if (input_tokens.empty()) {
+        error_ = "input_tokens is empty";
+        return result;
+    }
+
+    if (sampler_) {
+        llama_sampler_reset(sampler_);
+    }
 
     // Find the common prefix with the last run's tokens
     size_t n_keep = 0;
@@ -401,6 +446,14 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
         }
     }
 
+    if (n_keep >= input_tokens.size()) {
+        // Ensure at least one prompt token is evaluated so fresh logits exist.
+        n_keep = input_tokens.size() - 1;
+        if (!config_.chat_mode && sys_prompt_cached_) {
+            llama_memory_seq_rm(llama_get_memory(ctx_), 0, static_cast<llama_pos>(n_keep), -1);
+        }
+    }
+
     if (!config_.chat_mode && !sys_prompt_cached_) {
         // Fallback: Clear all KV cache if static prefix caching failed or not matched
         llama_memory_clear(llama_get_memory(ctx_), true);
@@ -421,10 +474,14 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
     auto t_prompt_start = std::chrono::high_resolution_clock::now();
 
     std::vector<llama_token> prompt_tokens(input_tokens.begin() + n_keep, input_tokens.end());
-    if (!prompt_tokens.empty()) {
-        int32_t n_batch_limit = config_.n_batch;
+    if (prompt_tokens.empty()) {
+        error_ = "prompt_tokens is empty";
+        return result;
+    }
+    {
+        const int32_t n_batch_limit = std::max(1, config_.n_batch);
         size_t total_tokens = prompt_tokens.size();
-        for (size_t i = 0; i < total_tokens; i += n_batch_limit) {
+        for (size_t i = 0; i < total_tokens; i += static_cast<size_t>(n_batch_limit)) {
             size_t chunk_size = std::min(static_cast<size_t>(n_batch_limit), total_tokens - i);
             llama_batch batch = llama_batch_init(static_cast<int32_t>(chunk_size), 0, 1);
             batch.n_tokens = static_cast<int32_t>(chunk_size);
@@ -460,11 +517,12 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
     bool prompt_ends_with_think = (!config_.chat_mode || !config_.enable_thinking) &&
                                   !IsHunyuanMtModel(config_.model_path);
 
+    const int32_t n_vocab = llama_vocab_n_tokens(vocab_);
     llama_token next_token;
     for (int i = 0; i < config_.max_tokens; i++) {
         if (i == 0 && prompt_ends_with_think) {
             float* logits = llama_get_logits_ith(ctx_, -1);
-            if (logits) {
+            if (logits && eos_token_ >= 0 && eos_token_ < n_vocab) {
                 logits[eos_token_] = -INFINITY;
             }
         }
@@ -473,7 +531,7 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
         next_token = llama_sampler_sample(sampler_, ctx_, -1);
 
         // Check stop conditions.
-        if (next_token == eos_token_) break;
+        if (next_token == eos_token_ || llama_vocab_is_eog(vocab_, next_token)) break;
 
         result.tokens.push_back(next_token);
         llama_sampler_accept(sampler_, next_token);
@@ -602,5 +660,5 @@ std::string LlamaTranslator::FormatResult(const std::string& text,
     j["encoder_ms"]     = prompt_ms;    // prompt processing = "encoder" in Marian terms
     j["decoder_ms"]     = decode_ms;
     j["decoder_tokens"] = decoder_tokens;
-    return j.dump();
+    return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }

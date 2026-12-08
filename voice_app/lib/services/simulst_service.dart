@@ -119,7 +119,12 @@ class SimulstService {
       }
     });
 
-    await completer.future;
+    try {
+      await completer.future;
+    } catch (e) {
+      await deinitialize();
+      rethrow;
+    }
   }
 
   /// Update task toggles and languages without reloading models.
@@ -332,15 +337,15 @@ class _SimulstShutdownRequest {
   _SimulstShutdownRequest({required this.replyPort});
 }
 
-void _workerEntry(_SimulstWorkerInit init) {
+Future<void> _workerEntry(_SimulstWorkerInit init) async {
   try {
-    _workerEntryInternal(init);
+    await _workerEntryInternal(init);
   } catch (e, st) {
     init.sendPort.send(_SimulstWorkerError('Simulst worker isolate init failed: $e\n$st'));
   }
 }
 
-void _workerEntryInternal(_SimulstWorkerInit init) async {
+Future<void> _workerEntryInternal(_SimulstWorkerInit init) async {
   await SimulstBridge.init();
 
   Pointer<Void>? handle;

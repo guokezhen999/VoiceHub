@@ -9,9 +9,71 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 namespace {
+
+std::once_flag g_llama_asr_backend_once;
+
+void EnsureLlamaBackendInit() {
+    std::call_once(g_llama_asr_backend_once, []() {
+        llama_backend_init();
+    });
+}
+
+// Return the byte length of the longest prefix of `s` that ends on a complete
+// UTF-8 codepoint boundary (leaving any incomplete trailing multi-byte sequence
+// in the remainder so it can be coalesced with the next BPE token).
+size_t CompleteUtf8PrefixLength(const std::string& s) {
+    const size_t len = s.size();
+    size_t i = 0;
+    while (i < len) {
+        const unsigned char b = static_cast<unsigned char>(s[i]);
+        if (b < 0x80) {
+            i += 1;
+            continue;
+        }
+        size_t need = 0;
+        if ((b & 0xE0) == 0xC0) {
+            need = 2;
+        } else if ((b & 0xF0) == 0xE0) {
+            need = 3;
+        } else if ((b & 0xF8) == 0xF0) {
+            need = 4;
+        } else {
+            // Stray continuation byte or invalid lead byte; consume 1 byte.
+            i += 1;
+            continue;
+        }
+        if (i + need > len) {
+            // Check whether remaining bytes are valid continuation bytes;
+            // if so, stop here and wait for the rest of the codepoint.
+            bool all_cont = true;
+            for (size_t k = i + 1; k < len; ++k) {
+                if ((static_cast<unsigned char>(s[k]) & 0xC0) != 0x80) {
+                    all_cont = false;
+                    break;
+                }
+            }
+            if (all_cont) {
+                return i;
+            }
+            // Malformed sequence; consume the lead byte and continue.
+            i += 1;
+            continue;
+        }
+        bool valid = true;
+        for (size_t k = 1; k < need; ++k) {
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) {
+                valid = false;
+                break;
+            }
+        }
+        i += valid ? need : 1;
+    }
+    return i;
+}
 
 std::string TokenToPiece(const llama_vocab* vocab, llama_token token) {
     std::vector<char> buffer(64);
@@ -37,6 +99,14 @@ LlamaAsr::~LlamaAsr() {
 }
 
 bool LlamaAsr::Init(const LlamaAsrConfig& config) {
+    EnsureLlamaBackendInit();
+
+    if (mtmd_ctx_) { mtmd_free(mtmd_ctx_); mtmd_ctx_ = nullptr; }
+    if (sampler_) { llama_sampler_free(sampler_); sampler_ = nullptr; }
+    if (ctx_) { llama_free(ctx_); ctx_ = nullptr; }
+    if (model_) { llama_model_free(model_); model_ = nullptr; }
+    vocab_ = nullptr;
+
     config_ = config;
     error_.clear();
 
@@ -104,11 +174,15 @@ std::string LlamaAsr::BuildPrompt() {
         error_ = "Failed to apply Qwen3-ASR chat template";
         return "";
     }
-    if (size > static_cast<int32_t>(buffer.size())) {
-        buffer.resize(static_cast<size_t>(size));
+    if (size >= static_cast<int32_t>(buffer.size())) {
+        buffer.resize(static_cast<size_t>(size) + 1);
         size = llama_chat_apply_template(model_template, &message, 1, true,
                                          buffer.data(),
                                          static_cast<int32_t>(buffer.size()));
+        if (size < 0) {
+            error_ = "Failed to apply Qwen3-ASR chat template on retry";
+            return "";
+        }
     }
     return size > 0 ? std::string(buffer.data(), static_cast<size_t>(size)) : "";
 }
@@ -189,12 +263,24 @@ std::string LlamaAsr::TranscribeBitmap(mtmd_bitmap* bitmap) {
 
     auto decode_start = std::chrono::steady_clock::now();
     std::string output;
+    std::string utf8_pending;
+    std::vector<std::string> pieces;
+    std::vector<int64_t> tokens;
     int32_t generated = 0;
     for (; generated < config_.max_tokens; ++generated) {
         llama_token token = llama_sampler_sample(sampler_, ctx_, -1);
         if (llama_vocab_is_eog(vocab_, token)) break;
         llama_sampler_accept(sampler_, token);
-        output += TokenToPiece(vocab_, token);
+        std::string piece = TokenToPiece(vocab_, token);
+        tokens.push_back(token);
+        output += piece;
+
+        utf8_pending += piece;
+        const size_t complete_len = CompleteUtf8PrefixLength(utf8_pending);
+        if (complete_len > 0) {
+            pieces.push_back(utf8_pending.substr(0, complete_len));
+            utf8_pending.erase(0, complete_len);
+        }
 
         llama_batch batch = llama_batch_init(1, 0, 1);
         batch.n_tokens = 1;
@@ -210,15 +296,20 @@ std::string LlamaAsr::TranscribeBitmap(mtmd_bitmap* bitmap) {
             return "";
         }
     }
+    if (!utf8_pending.empty()) {
+        pieces.push_back(std::move(utf8_pending));
+    }
     auto decode_end = std::chrono::steady_clock::now();
 
     nlohmann::json json;
     json["text"] = output;
+    json["tokens"] = tokens;
+    json["pieces"] = pieces;
     json["sample_rate"] = mtmd_get_audio_sample_rate(mtmd_ctx_);
     json["encoder_ms"] = std::chrono::duration<double, std::milli>(
         encode_end - encode_start).count();
     json["decoder_ms"] = std::chrono::duration<double, std::milli>(
         decode_end - decode_start).count();
     json["decoder_tokens"] = generated;
-    return json.dump();
+    return json.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }

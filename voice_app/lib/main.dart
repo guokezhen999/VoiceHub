@@ -22,7 +22,11 @@ import 'package:voice_app/services/cache_statistics_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await LanguageManager.load();
+  try {
+    await LanguageManager.load();
+  } catch (e) {
+    debugPrint('LanguageManager.load failed: $e');
+  }
   HardwareKeyboard.instance.clearState();
 
   // Configure AudioPlayer globally for iOS to ignore the silent/mute switch.
@@ -30,18 +34,34 @@ void main() async {
   // using it here with `.playback` makes iOS reject the whole config (-50).
   // `.playback` already routes to the speaker and bypasses the mute switch,
   // so `.defaultToSpeaker` is both redundant and invalid in this context.
-  await AudioPlayer.global.setGlobalAudioContext(AudioContext(
-    iOS: AudioContextIOS(
-      category: AVAudioSessionCategory.playback,
-      options: const [
-        AVAudioSessionOptions.mixWithOthers,
-      ],
-    ),
-  ));
+  try {
+    await AudioPlayer.global.setGlobalAudioContext(AudioContext(
+      iOS: AudioContextIOS(
+        category: AVAudioSessionCategory.playback,
+        options: const [
+          AVAudioSessionOptions.mixWithOthers,
+        ],
+      ),
+    ));
+  } catch (e) {
+    debugPrint('setGlobalAudioContext failed: $e');
+  }
 
-  await ModelManager.ensureEspeakDataExtractor();
-  await NativeNmtService.init();
-  await LlamaNmtService.init();
+  try {
+    await ModelManager.ensureEspeakDataExtractor();
+  } catch (e) {
+    debugPrint('ensureEspeakDataExtractor failed: $e');
+  }
+  try {
+    await NativeNmtService.init();
+  } catch (e) {
+    debugPrint('NativeNmtService.init failed: $e');
+  }
+  try {
+    await LlamaNmtService.init();
+  } catch (e) {
+    debugPrint('LlamaNmtService.init failed: $e');
+  }
   runApp(const MyApp());
 }
 
@@ -590,9 +610,9 @@ void showSettingsBottomSheet(BuildContext context) {
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (context) => ValueListenableBuilder<bool>(
+    builder: (sheetContext) => ValueListenableBuilder<bool>(
       valueListenable: MyHomePage.showPerfMetricsNotifier,
-      builder: (context, showPerfMetrics, _) {
+      builder: (sheetContext, showPerfMetrics, _) {
         return Container(
           decoration: const BoxDecoration(
             color: Colors.white,
@@ -605,7 +625,7 @@ void showSettingsBottomSheet(BuildContext context) {
             left: 20,
             right: 20,
             top: 20,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 24,
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -624,7 +644,7 @@ void showSettingsBottomSheet(BuildContext context) {
                     ),
                     IconButton(
                       icon: const Icon(Icons.close_rounded),
-                      onPressed: () => Navigator.pop(context),
+                      onPressed: () => Navigator.pop(sheetContext),
                     ),
                   ],
                 ),
@@ -655,7 +675,7 @@ void showSettingsBottomSheet(BuildContext context) {
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded, color: Colors.grey),
                   onTap: () {
-                    Navigator.pop(context);
+                    Navigator.pop(sheetContext);
                     showLanguageSettingsBottomSheet(context);
                   },
                 ),
@@ -672,7 +692,7 @@ void showSettingsBottomSheet(BuildContext context) {
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded, color: Colors.grey),
                   onTap: () {
-                    Navigator.pop(context);
+                    Navigator.pop(sheetContext);
                     showVadSettingsBottomSheet(context);
                   },
                 ),
@@ -689,7 +709,7 @@ void showSettingsBottomSheet(BuildContext context) {
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded, color: Colors.grey),
                   onTap: () {
-                    Navigator.pop(context);
+                    Navigator.pop(sheetContext);
                     showAdvancedSettingsBottomSheet(context);
                   },
                 ),
@@ -706,7 +726,7 @@ void showSettingsBottomSheet(BuildContext context) {
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded, color: Colors.grey),
                   onTap: () {
-                    Navigator.pop(context);
+                    Navigator.pop(sheetContext);
                     showCacheSettingsBottomSheet(context);
                   },
                 ),
@@ -723,7 +743,7 @@ void showSettingsBottomSheet(BuildContext context) {
                   ),
                   trailing: const Icon(Icons.chevron_right_rounded, color: Colors.grey),
                   onTap: () {
-                    Navigator.pop(context);
+                    Navigator.pop(sheetContext);
                     showAboutSettingsBottomSheet(context);
                   },
                 ),
@@ -957,8 +977,8 @@ void showAdvancedSettingsBottomSheet(BuildContext context) {
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setSheetState) {
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (sheetContext, setSheetState) {
         return Container(
           decoration: const BoxDecoration(
             color: Colors.white,
@@ -971,7 +991,7 @@ void showAdvancedSettingsBottomSheet(BuildContext context) {
             left: 20,
             right: 20,
             top: 20,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 24,
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -983,7 +1003,7 @@ void showAdvancedSettingsBottomSheet(BuildContext context) {
                     IconButton(
                       icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
                       onPressed: () {
-                        Navigator.pop(context);
+                        Navigator.pop(sheetContext);
                         showSettingsBottomSheet(context);
                       },
                     ),
@@ -997,7 +1017,7 @@ void showAdvancedSettingsBottomSheet(BuildContext context) {
                     ),
                     IconButton(
                       icon: const Icon(Icons.close_rounded),
-                      onPressed: () => Navigator.pop(context),
+                      onPressed: () => Navigator.pop(sheetContext),
                     ),
                   ],
                 ),
@@ -1122,8 +1142,8 @@ void showVadSettingsBottomSheet(BuildContext context) {
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
-    builder: (context) => StatefulBuilder(
-      builder: (context, setSheetState) {
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (sheetContext, setSheetState) {
         return Container(
           decoration: const BoxDecoration(
             color: Colors.white,
@@ -1136,7 +1156,7 @@ void showVadSettingsBottomSheet(BuildContext context) {
             left: 20,
             right: 20,
             top: 20,
-            bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 24,
           ),
           child: SingleChildScrollView(
             child: Column(
@@ -1148,7 +1168,7 @@ void showVadSettingsBottomSheet(BuildContext context) {
                     IconButton(
                       icon: const Icon(Icons.arrow_back_rounded, color: Color(0xFF2D3748)),
                       onPressed: () {
-                        Navigator.pop(context);
+                        Navigator.pop(sheetContext);
                         showSettingsBottomSheet(context);
                       },
                     ),
@@ -1162,7 +1182,7 @@ void showVadSettingsBottomSheet(BuildContext context) {
                     ),
                     IconButton(
                       icon: const Icon(Icons.close_rounded),
-                      onPressed: () => Navigator.pop(context),
+                      onPressed: () => Navigator.pop(sheetContext),
                     ),
                   ],
                 ),
@@ -1436,14 +1456,30 @@ void showCacheSettingsBottomSheet(BuildContext context) {
         Navigator.pop(sheetContext);
         showSettingsBottomSheet(context);
       },
+      onOpenModelManager: () {
+        Navigator.pop(sheetContext);
+        showModalBottomSheet(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: Colors.transparent,
+          builder: (ctx) => ModelManagementSheet(
+            initialType: 'asr',
+            onModelsChanged: () {},
+          ),
+        );
+      },
     ),
   );
 }
 
 class _CacheSettingsSheet extends StatefulWidget {
   final VoidCallback onBack;
+  final VoidCallback onOpenModelManager;
 
-  const _CacheSettingsSheet({required this.onBack});
+  const _CacheSettingsSheet({
+    required this.onBack,
+    required this.onOpenModelManager,
+  });
 
   @override
   State<_CacheSettingsSheet> createState() => _CacheSettingsSheetState();
@@ -1461,6 +1497,7 @@ class _CacheSettingsSheetState extends State<_CacheSettingsSheet> {
   }
 
   Future<void> _loadCacheData() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     final modelSummary = await CacheStatisticsService.getModelCacheSummary();
     final modeCaches = await CacheStatisticsService.getModeCacheInfos();
@@ -1661,18 +1698,7 @@ class _CacheSettingsSheetState extends State<_CacheSettingsSheet> {
               ),
             ),
             TextButton.icon(
-              onPressed: () {
-                Navigator.pop(context);
-                showModalBottomSheet(
-                  context: context,
-                  isScrollControlled: true,
-                  backgroundColor: Colors.transparent,
-                  builder: (ctx) => ModelManagementSheet(
-                    initialType: 'asr',
-                    onModelsChanged: _loadCacheData,
-                  ),
-                );
-              },
+              onPressed: widget.onOpenModelManager,
               icon: const Icon(Icons.tune_rounded, size: 16),
               label: const Text('Model Manager', style: TextStyle(fontSize: 12)),
             ),
@@ -1925,6 +1951,7 @@ class _ModeDetailSheetState extends State<_ModeDetailSheet> {
   }
 
   Future<void> _loadItems() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     final list = await CacheStatisticsService.getModeSessionItems(widget.mode.key);
     if (mounted) {

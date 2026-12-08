@@ -306,6 +306,10 @@ bool StreamingAstPipeline::Init(const SimulstConfig& config) {
     last_error_ = "at least one of enable_transcribe or enable_translate must be true";
     return false;
   }
+  if (config_.vad_window_size <= 0) {
+    last_error_ = "vad_window_size must be > 0";
+    return false;
+  }
 
   if (!LoadMeta(config_.export_dir)) return false;
 
@@ -319,8 +323,15 @@ bool StreamingAstPipeline::Init(const SimulstConfig& config) {
   ResolveStreamingChunkParams();
 
   const std::string meta_path = JoinPath(config_.export_dir, "speechllm_meta.json");
-  nlohmann::json meta = nlohmann::json::parse(std::ifstream(meta_path));
-  const std::string gguf_file = meta.value("gguf_file", "llm-f16.gguf");
+  std::string gguf_file = "llm-f16.gguf";
+  try {
+    std::ifstream meta_in(meta_path);
+    nlohmann::json meta = nlohmann::json::parse(meta_in);
+    gguf_file = meta.value("gguf_file", "llm-f16.gguf");
+  } catch (const std::exception& e) {
+    last_error_ = std::string("failed to read gguf_file from speechllm_meta.json: ") + e.what();
+    return false;
+  }
   gguf_path_ = JoinPath(config_.export_dir, gguf_file);
 
   std::string dec_err;
@@ -718,6 +729,7 @@ void StreamingAstPipeline::AcceptWaveform(const float* samples, int32_t n) {
 
   SherpaOnnxCircularBufferPush(circular_buffer_, samples, n);
   const int32_t window = config_.vad_window_size;
+  if (window <= 0) return;
 
   // Mirrors voice_engine::StreamingAsrPipeline::AcceptWaveform (online path).
   while (SherpaOnnxCircularBufferSize(circular_buffer_) >= window) {
@@ -729,6 +741,7 @@ void StreamingAstPipeline::AcceptWaveform(const float* samples, int32_t n) {
 
     if (SherpaOnnxVoiceActivityDetectorDetected(vad_)) {
       post_speech_size_ = 0;
+      llm_embed_cap_ = -1;
       if (!vad_ever_detected_) {
         vad_ever_detected_ = true;
         for (const auto& buffered : pre_speech_) {
@@ -775,6 +788,7 @@ void StreamingAstPipeline::DrainCircularBufferTail() {
   if (!vad_ || !circular_buffer_) return;
 
   const int32_t window = config_.vad_window_size;
+  if (window <= 0) return;
   std::vector<float> padded(static_cast<size_t>(window), 0.0f);
 
   while (SherpaOnnxCircularBufferSize(circular_buffer_) > 0) {
@@ -793,6 +807,7 @@ void StreamingAstPipeline::DrainCircularBufferTail() {
 
     if (SherpaOnnxVoiceActivityDetectorDetected(vad_)) {
       post_speech_size_ = 0;
+      llm_embed_cap_ = -1;
       if (!vad_ever_detected_) {
         vad_ever_detected_ = true;
         for (const auto& buffered : pre_speech_) {
@@ -935,7 +950,7 @@ std::string StreamingAstPipeline::PollJson() {
   j["finalized_transcripts"] = finalized_transcripts;
   j["finalized_translations"] = finalized_translations;
   j["finalized"] = finalized_legacy;
-  return j.dump();
+  return j.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 }  // namespace simulst

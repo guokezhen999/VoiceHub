@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:llamacpp_macos/llamacpp_macos.dart';
 
 import 'package:voice_app/ffi/llamacpp_ffi_bridge.dart';
 import 'package:voice_app/models/model_manager.dart';
@@ -41,7 +41,6 @@ class LlamaChatService {
   SendPort? _workerSendPort;
   ReceivePort? _workerReceivePort;
   StreamSubscription<dynamic>? _workerSub;
-  Completer<void>? _readyCompleter;
   Completer<void>? _shutdownCompleter;
   Future<void>? _releasing;
 
@@ -77,7 +76,6 @@ class LlamaChatService {
     await release();
 
     final modelPath = modelInfo.llmModelPath ?? modelInfo.path;
-    _readyCompleter = Completer<void>();
     _workerReceivePort = ReceivePort();
 
     _worker = await Isolate.spawn(
@@ -86,6 +84,7 @@ class LlamaChatService {
         sendPort: _workerReceivePort!.sendPort,
         modelPath: modelPath,
         systemPrompt: systemPrompt,
+        nCtx: nCtx,
         maxTokens: maxTokens,
         numThreads: numThreads,
         nGpuLayers: nGpuLayers,
@@ -97,7 +96,9 @@ class LlamaChatService {
     final completer = Completer<void>();
     _workerSub = _workerReceivePort!.listen((message) {
       if (message == kNmtShutdownDone) {
-        _shutdownCompleter?.complete();
+        if (_shutdownCompleter != null && !_shutdownCompleter!.isCompleted) {
+          _shutdownCompleter!.complete();
+        }
         return;
       }
 
@@ -112,21 +113,22 @@ class LlamaChatService {
         _currentModel = modelInfo;
         _history.clear();
         _liveInstances.add(this);
-        _readyCompleter?.complete();
-        _readyCompleter = null;
         completer.complete();
         return;
       }
 
       if (message is NmtWorkerError) {
-        _readyCompleter?.completeError(Exception(message.error));
-        _readyCompleter = null;
         completer.completeError(Exception(message.error));
         return;
       }
     });
 
-    await completer.future;
+    try {
+      await completer.future;
+    } catch (_) {
+      await release();
+      rethrow;
+    }
   }
 
   /// Send a user message and get a streaming response.
@@ -156,10 +158,15 @@ class LlamaChatService {
 
         replyPort.listen((message) {
           if (message is NmtWorkerError) {
-            controller.addError(Exception(message.error));
+            if (!controller.isClosed) {
+              controller.addError(Exception(message.error));
+              controller.close();
+            }
             replyPort.close();
           } else if (message is NmtStreamToken) {
-            controller.add(message.text);
+            if (!controller.isClosed) {
+              controller.add(message.text);
+            }
           } else if (message is Map) {
             // Final result: add to history.
             final responseText = (message['text'] ?? '').toString();
@@ -175,11 +182,16 @@ class LlamaChatService {
               decoderMs: (message['decoder_ms'] ?? 0).toDouble(),
               decoderTokens: (message['decoder_tokens'] ?? 0) as int,
             );
-            controller.add(responseText);
-            controller.close();
+            if (!controller.isClosed) {
+              controller.add(responseText);
+              controller.close();
+            }
             replyPort.close();
           }
         });
+      },
+      onCancel: () {
+        replyPort.close();
       },
     );
 
@@ -213,7 +225,7 @@ class LlamaChatService {
   /// before killing the isolate, avoiding crashes on app exit.
   Future<void> release() async {
     if (_releasing != null) return _releasing!;
-    if (_worker == null) return;
+    if (_worker == null && _workerReceivePort == null) return;
 
     _releasing = _doRelease();
     try {
@@ -224,6 +236,7 @@ class LlamaChatService {
   }
 
   Future<void> _doRelease() async {
+    bool shutdownAcked = false;
     if (_workerSendPort != null) {
       _shutdownCompleter = Completer<void>();
       try {
@@ -232,6 +245,7 @@ class LlamaChatService {
           const Duration(seconds: 10),
           onTimeout: () {},
         );
+        shutdownAcked = _shutdownCompleter?.isCompleted ?? false;
       } catch (_) {}
       _shutdownCompleter = null;
       _workerSendPort = null;
@@ -242,10 +256,11 @@ class LlamaChatService {
     _workerReceivePort?.close();
     _workerReceivePort = null;
 
-    _worker?.kill(priority: Isolate.beforeNextEvent);
+    _worker?.kill(
+      priority: shutdownAcked ? Isolate.beforeNextEvent : Isolate.immediate,
+    );
     _worker = null;
     _currentModel = null;
-    _readyCompleter = null;
     _liveInstances.remove(this);
   }
 }
@@ -259,6 +274,7 @@ class _ChatWorkerInit {
   final SendPort sendPort;
   final String modelPath;
   final String systemPrompt;
+  final int nCtx;
   final int maxTokens;
   final int numThreads;
   final int nGpuLayers;
@@ -267,11 +283,26 @@ class _ChatWorkerInit {
     required this.sendPort,
     required this.modelPath,
     required this.systemPrompt,
+    this.nCtx = 2048,
     this.maxTokens = 1024,
     this.numThreads = 4,
     this.nGpuLayers = -1,
     this.enableThinking = true,
   });
+}
+
+String _safeUtf8ToDart(Pointer<Utf8> ptr) {
+  if (ptr == nullptr) return '';
+  try {
+    return ptr.toDartString();
+  } catch (_) {
+    final units = ptr.cast<Uint8>();
+    int len = 0;
+    while (units[len] != 0) {
+      len++;
+    }
+    return utf8.decode(units.asTypedList(len), allowMalformed: true);
+  }
 }
 
 /// Entry-point for the background isolate.
@@ -284,11 +315,8 @@ void _workerEntry(_ChatWorkerInit init) {
 }
 
 void _workerEntryInternal(_ChatWorkerInit init) {
-  // Open the native library in this isolate.
-  // On iOS the static library is linked into the process image.
-  final lib = Platform.isIOS
-      ? DynamicLibrary.process()
-      : DynamicLibrary.open('libllamacpp_nmt.dylib');
+  // Open the native library in this isolate via the plugin loader.
+  final lib = loadLlamaLibrary();
 
   // Look up C functions.
   final createTranslator = lib
@@ -341,16 +369,23 @@ void _workerEntryInternal(_ChatWorkerInit init) {
   final sp = init.systemPrompt.toNativeUtf8();
   final emptyLang = ''.toNativeUtf8();
   final chatModeVal = init.enableThinking ? 1 : 2;
-  final handle = createTranslator(
-      mp, emptyLang, emptyLang, 2048, init.numThreads, init.nGpuLayers, init.maxTokens,
-      chatModeVal, sp);
-  calloc.free(mp);
-  calloc.free(sp);
-  calloc.free(emptyLang);
+  final Pointer<Void> handle;
+  try {
+    handle = createTranslator(
+        mp, emptyLang, emptyLang, init.nCtx, init.numThreads, init.nGpuLayers, init.maxTokens,
+        chatModeVal, sp);
+  } finally {
+    calloc.free(mp);
+    calloc.free(sp);
+    calloc.free(emptyLang);
+  }
 
   if (handle == nullptr || isReady(handle) == 0) {
     final errPtr = lastError();
-    final err = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+    final err = errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
+    if (handle != nullptr) {
+      destroyTranslator(handle);
+    }
     init.sendPort.send(NmtWorkerError('Failed to create LLM chat translator: $err'));
     return;
   }
@@ -375,30 +410,33 @@ void _workerEntryInternal(_ChatWorkerInit init) {
     }
 
     if (message is NmtChatRequest) {
+      NativeCallable<_WorkerTokenCallback>? callback;
+      Pointer<Utf8>? textPtr;
+      Pointer<Utf8> resultPtr = nullptr;
       try {
         // Serialize messages to JSON for the C++ layer.
         final jsonList = message.messages.map((m) => m.toJson()).toList();
         final jsonStr = jsonEncode(jsonList);
 
-        final callback = NativeCallable<_WorkerTokenCallback>.isolateLocal(
+        callback = NativeCallable<_WorkerTokenCallback>.isolateLocal(
           (Pointer<Utf8> tokenPtr, Pointer<Void> _) {
-            final partialText = tokenPtr.toDartString();
-            message.replyPort.send(NmtStreamToken(partialText));
+            try {
+              final partialText = _safeUtf8ToDart(tokenPtr);
+              message.replyPort.send(NmtStreamToken(partialText));
+            } catch (_) {}
           },
         );
 
-        final textPtr = jsonStr.toNativeUtf8();
-        final resultPtr = translateStreaming(
+        textPtr = jsonStr.toNativeUtf8();
+        resultPtr = translateStreaming(
             handle, textPtr, callback.nativeFunction, nullptr);
-        calloc.free(textPtr);
 
         if (resultPtr == nullptr) {
           final errPtr = lastError();
-          final err = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+          final err = errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
           message.replyPort.send(NmtWorkerError(err));
         } else {
-          final resultStr = resultPtr.toDartString();
-          freeString(resultPtr);
+          final resultStr = _safeUtf8ToDart(resultPtr);
           try {
             final jsonMap = jsonDecode(resultStr) as Map<String, dynamic>;
             message.replyPort.send(jsonMap);
@@ -411,10 +449,12 @@ void _workerEntryInternal(_ChatWorkerInit init) {
             });
           }
         }
-
-        callback.close();
       } catch (e) {
         message.replyPort.send(NmtWorkerError(e.toString()));
+      } finally {
+        if (textPtr != null) calloc.free(textPtr);
+        if (resultPtr != nullptr) freeString(resultPtr);
+        callback?.close();
       }
     }
   });

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
@@ -42,6 +43,8 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
   String? _busyId;
   
   late final AudioPlayer _listAudioPlayer;
+  StreamSubscription<PlayerState>? _listPlayerStateSub;
+  StreamSubscription<void>? _listPlayerCompleteSub;
   String? _playingAudioPath;
   PlayerState _listPlayerState = PlayerState.stopped;
 
@@ -49,11 +52,11 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
   void initState() {
     super.initState();
     _listAudioPlayer = AudioPlayer();
-    _listAudioPlayer.onPlayerStateChanged.listen((state) {
+    _listPlayerStateSub = _listAudioPlayer.onPlayerStateChanged.listen((state) {
       if (!mounted) return;
       setState(() => _listPlayerState = state);
     });
-    _listAudioPlayer.onPlayerComplete.listen((_) {
+    _listPlayerCompleteSub = _listAudioPlayer.onPlayerComplete.listen((_) {
       if (!mounted) return;
       setState(() {
         _playingAudioPath = null;
@@ -65,12 +68,15 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
 
   @override
   void dispose() {
+    _listPlayerStateSub?.cancel();
+    _listPlayerCompleteSub?.cancel();
     _listAudioPlayer.stop();
     _listAudioPlayer.dispose();
     super.dispose();
   }
 
   Future<void> _reload() async {
+    if (!mounted) return;
     setState(() => _loading = true);
     final items = widget.fetchItems != null
         ? await widget.fetchItems!()
@@ -110,6 +116,7 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
       await _listAudioPlayer.resume();
     } else {
       await _listAudioPlayer.stop();
+      if (!mounted) return;
       setState(() {
         _playingAudioPath = audioPath;
       });
@@ -134,6 +141,7 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
       
       // Stop list player before opening preview
       await _listAudioPlayer.stop();
+      if (!mounted) return;
       setState(() {
         _playingAudioPath = null;
         _listPlayerState = PlayerState.stopped;
@@ -156,32 +164,37 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
 
   Future<void> _renameItem(AudioFileHistorySummary summary) async {
     final controller = TextEditingController(text: summary.fileName);
-    final newName = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Rename History'),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            labelText: 'History Name',
-            border: OutlineInputBorder(),
+    final String? newName;
+    try {
+      newName = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Rename History'),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: 'History Name',
+              border: OutlineInputBorder(),
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, null),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+              child: const Text('Save'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, null),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
+      );
+    } finally {
+      Future<void>.delayed(const Duration(milliseconds: 350), controller.dispose);
+    }
 
-    if (newName == null || newName.isEmpty || newName == summary.fileName) return;
+    if (!mounted || newName == null || newName.isEmpty || newName == summary.fileName) return;
 
     setState(() => _busyId = summary.id);
     try {
@@ -212,7 +225,7 @@ class _AudioFileHistorySheetState extends State<AudioFileHistorySheet> {
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true) return;
 
     setState(() => _busyId = summary.id);
     try {
@@ -397,6 +410,10 @@ class _AudioFileHistoryPreviewSheet extends StatefulWidget {
 
 class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewSheet> {
   late final AudioPlayer _audioPlayer;
+  StreamSubscription<Duration>? _durationSub;
+  StreamSubscription<Duration>? _positionSub;
+  StreamSubscription<PlayerState>? _playerStateSub;
+  StreamSubscription<void>? _playerCompleteSub;
   Duration _duration = Duration.zero;
   Duration _position = Duration.zero;
   PlayerState _playerState = PlayerState.stopped;
@@ -409,12 +426,12 @@ class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewS
     super.initState();
     _audioPlayer = AudioPlayer();
     
-    _audioPlayer.onDurationChanged.listen((d) {
+    _durationSub = _audioPlayer.onDurationChanged.listen((d) {
       if (!mounted) return;
       setState(() => _duration = d);
     });
 
-    _audioPlayer.onPositionChanged.listen((p) {
+    _positionSub = _audioPlayer.onPositionChanged.listen((p) {
       if (!mounted) return;
       setState(() {
         _position = p;
@@ -422,12 +439,12 @@ class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewS
       });
     });
 
-    _audioPlayer.onPlayerStateChanged.listen((s) {
+    _playerStateSub = _audioPlayer.onPlayerStateChanged.listen((s) {
       if (!mounted) return;
       setState(() => _playerState = s);
     });
 
-    _audioPlayer.onPlayerComplete.listen((_) {
+    _playerCompleteSub = _audioPlayer.onPlayerComplete.listen((_) {
       if (!mounted) return;
       setState(() {
         _position = Duration.zero;
@@ -439,6 +456,10 @@ class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewS
 
   @override
   void dispose() {
+    _durationSub?.cancel();
+    _positionSub?.cancel();
+    _playerStateSub?.cancel();
+    _playerCompleteSub?.cancel();
     _audioPlayer.stop();
     _audioPlayer.dispose();
     _scrollController.dispose();
@@ -590,9 +611,11 @@ class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewS
       );
       
       if (savePath != null) {
-        setState(() {
-          _isExporting = true;
-        });
+        if (mounted) {
+          setState(() {
+            _isExporting = true;
+          });
+        }
         
         await SubtitleExportService.exportToZip(
           audioFileName: widget.session.fileName,
@@ -603,21 +626,20 @@ class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewS
           targetZipPath: savePath,
         );
         
-        setState(() {
-          _isExporting = false;
-        });
-
         if (mounted) {
+          setState(() {
+            _isExporting = false;
+          });
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text('ZIP exported successfully to: ${p.basename(savePath)}'), backgroundColor: Colors.green),
           );
         }
       }
     } catch (e) {
-      setState(() {
-        _isExporting = false;
-      });
       if (mounted) {
+        setState(() {
+          _isExporting = false;
+        });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Failed to export ZIP: $e'), backgroundColor: Colors.red),
         );

@@ -1,8 +1,11 @@
 #include "npz_loader.h"
 
+#include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -37,20 +40,23 @@ static bool ParseNpy(const std::vector<uint8_t>& raw,
   }
 
   uint8_t major = raw[6];
-  uint8_t minor = raw[7];
   size_t header_len = 0;
   size_t header_off = 0;
   if (major == 1) {
     header_len = ReadU16LE(raw.data() + 8);
     header_off = 10;
   } else if (major == 2) {
+    if (raw.size() < 12) {
+      if (error) *error = "truncated npy v2 header";
+      return false;
+    }
     header_len = ReadU32LE(raw.data() + 8);
     header_off = 12;
   } else {
     if (error) *error = "unsupported npy version";
     return false;
   }
-  if (header_off + header_len > raw.size()) {
+  if (header_off > raw.size() || header_len > raw.size() - header_off) {
     if (error) *error = "truncated npy header";
     return false;
   }
@@ -77,8 +83,12 @@ static bool ParseNpy(const std::vector<uint8_t>& raw,
       return false;
     }
     const auto q1 = header.find('\'', pos + 8);
+    if (q1 == std::string::npos) {
+      if (error) *error = "invalid descr in npy header";
+      return false;
+    }
     const auto q2 = header.find('\'', q1 + 1);
-    if (q1 == std::string::npos || q2 == std::string::npos) {
+    if (q2 == std::string::npos) {
       if (error) *error = "invalid descr in npy header";
       return false;
     }
@@ -93,26 +103,55 @@ static bool ParseNpy(const std::vector<uint8_t>& raw,
       return false;
     }
     const auto lb = header.find('(', pos);
-    const auto rb = header.find(')', lb);
-    if (lb == std::string::npos || rb == std::string::npos) {
+    if (lb == std::string::npos) {
+      if (error) *error = "invalid shape in npy header";
+      return false;
+    }
+    const auto rb = header.find(')', lb + 1);
+    if (rb == std::string::npos) {
       if (error) *error = "invalid shape in npy header";
       return false;
     }
     std::string shape_str = header.substr(lb + 1, rb - lb - 1);
-  std::stringstream ss(shape_str);
-    while (ss.good()) {
-      std::string token;
-      std::getline(ss, token, ',');
-      if (token.empty()) continue;
-      shape.push_back(std::stoll(token));
+    std::stringstream ss(shape_str);
+    std::string token;
+    while (std::getline(ss, token, ',')) {
+      size_t start = 0;
+      while (start < token.size() && std::isspace(static_cast<unsigned char>(token[start]))) {
+        ++start;
+      }
+      size_t end = token.size();
+      while (end > start && std::isspace(static_cast<unsigned char>(token[end - 1]))) {
+        --end;
+      }
+      if (start == end) continue;
+      const std::string trimmed = token.substr(start, end - start);
+      try {
+        size_t parsed_len = 0;
+        const int64_t dim = std::stoll(trimmed, &parsed_len);
+        if (parsed_len != trimmed.size() || dim < 0) {
+          if (error) *error = "invalid shape dimension in npy header";
+          return false;
+        }
+        shape.push_back(dim);
+      } catch (const std::exception&) {
+        if (error) *error = "invalid shape dimension in npy header";
+        return false;
+      }
     }
   }
 
   int64_t count = 1;
-  for (int64_t d : shape) count *= d;
-  if (count < 0) {
-    if (error) *error = "invalid tensor shape";
-    return false;
+  for (int64_t d : shape) {
+    if (d < 0) {
+      if (error) *error = "invalid tensor shape";
+      return false;
+    }
+    if (d > 0 && count > std::numeric_limits<int64_t>::max() / d) {
+      if (error) *error = "tensor shape element count overflow";
+      return false;
+    }
+    count *= d;
   }
   if (out_shape) *out_shape = shape;
 
@@ -206,8 +245,8 @@ static bool ParseZip(const std::vector<uint8_t>& zip, std::vector<ZipEntry>* ent
     const uint32_t uncomp_size = ReadU32LE(zip.data() + off + 22);
     const uint16_t name_len = ReadU16LE(zip.data() + off + 26);
     const uint16_t extra_len = ReadU16LE(zip.data() + off + 28);
-    const size_t header_size = 30 + name_len + extra_len;
-    if (off + header_size + comp_size > zip.size()) {
+    const size_t header_size = 30 + static_cast<size_t>(name_len) + static_cast<size_t>(extra_len);
+    if (header_size > zip.size() - off || comp_size > zip.size() - off - header_size) {
       if (error) *error = "truncated zip local header";
       return false;
     }

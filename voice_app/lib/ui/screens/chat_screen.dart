@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -27,6 +28,7 @@ class _ChatScreenState extends State<ChatScreen> {
   final FocusNode _inputFocusNode = FocusNode();
   final ScrollController _scrollController = ScrollController();
   late final AudioPlayer _audioPlayer;
+  StreamSubscription<void>? _playerCompleteSub;
 
   bool _isInitialized = false;
   bool _isGenerating = false;
@@ -66,7 +68,7 @@ class _ChatScreenState extends State<ChatScreen> {
   void initState() {
     super.initState();
     _audioPlayer = AudioPlayer();
-    _audioPlayer.onPlayerComplete.listen((_) {
+    _playerCompleteSub = _audioPlayer.onPlayerComplete.listen((_) {
       if (!mounted) return;
       setState(() => _playingBubbleId = null);
     });
@@ -75,9 +77,11 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 
   Future<void> _loadModels() async {
+    if (!mounted) return;
     setState(() => _loadingModels = true);
     final models = await ModelManager.getModels('llm');
     final ttsModels = await ModelManager.getModels('tts');
+    if (!mounted) return;
     setState(() {
       _llmModels = models;
       _ttsModels = ttsModels;
@@ -102,6 +106,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _deinitializeEngine() async {
     await _chatService.release();
+    if (!mounted) return;
     setState(() {
       _isInitialized = false;
       _isConfigExpanded = true;
@@ -123,21 +128,23 @@ class _ChatScreenState extends State<ChatScreen> {
         _selectedModel!,
         enableThinking: _enableThinking,
       );
+      if (!mounted) {
+        await _chatService.release();
+        return;
+      }
       setState(() {
         _isInitialized = true;
         _isConfigExpanded = false;
       });
       _syncServiceHistoryFromBubbles();
-      if (mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Chat engine initialized: ${_selectedModel!.name}'),
-            behavior: SnackBarBehavior.floating,
-            duration: const Duration(milliseconds: 1500),
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Chat engine initialized: ${_selectedModel!.name}'),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(milliseconds: 1500),
+        ),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -228,6 +235,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _loadSession(ChatHistorySession session) async {
     await _audioPlayer.stop();
+    if (!mounted) return;
     setState(() {
       _bubbles
         ..clear()
@@ -309,6 +317,7 @@ class _ChatScreenState extends State<ChatScreen> {
     // Toggle stop if same bubble is playing.
     if (_playingBubbleId == bubble.id) {
       await _audioPlayer.stop();
+      if (!mounted) return;
       setState(() => _playingBubbleId = null);
       return;
     }
@@ -436,6 +445,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _generateAssistantReply(String text) async {
     try {
       await for (final partial in _chatService.chatStream(text, enableThinking: _enableThinking)) {
+        if (!mounted) break;
         setState(() {
           final last = _bubbles.last;
           _bubbles.last = _ChatBubble(
@@ -447,6 +457,7 @@ class _ChatScreenState extends State<ChatScreen> {
         _scrollToBottom();
       }
 
+      if (!mounted) return;
       final timing = _chatService.lastStreamTiming;
       if (timing != null) {
         setState(() {
@@ -458,17 +469,23 @@ class _ChatScreenState extends State<ChatScreen> {
         });
       }
     } catch (e) {
-      setState(() {
-        final last = _bubbles.last;
-        _bubbles.last = _ChatBubble(
-          id: last.id,
-          role: 'assistant',
-          text: '[Error: $e]',
-          isError: true,
-        );
-      });
+      if (mounted && _bubbles.isNotEmpty) {
+        setState(() {
+          final last = _bubbles.last;
+          _bubbles.last = _ChatBubble(
+            id: last.id,
+            role: 'assistant',
+            text: '[Error: $e]',
+            isError: true,
+          );
+        });
+      }
     } finally {
-      setState(() => _isGenerating = false);
+      if (mounted) {
+        setState(() => _isGenerating = false);
+      } else {
+        _isGenerating = false;
+      }
       await _persistSession();
     }
   }
@@ -1314,6 +1331,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void dispose() {
     ModelManager.changeNotifier.removeListener(_loadModels);
+    _playerCompleteSub?.cancel();
     _inputController.dispose();
     _editController.dispose();
     _inputFocusNode.dispose();

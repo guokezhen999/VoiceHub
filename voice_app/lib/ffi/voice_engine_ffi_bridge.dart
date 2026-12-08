@@ -19,6 +19,7 @@
 
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -140,10 +141,33 @@ class VoiceEngineBridge {
     if (libPath != null) {
       lib = DynamicLibrary.open(libPath);
     } else {
-      lib = loadVoiceEngineLibrary();
+      lib = _loadDefaultLibrary();
     }
     instance._lib = lib;
     instance._loadFunctions();
+  }
+
+  static DynamicLibrary _loadDefaultLibrary() {
+    try {
+      return loadVoiceEngineLibrary();
+    } catch (_) {
+      if (Platform.isIOS) {
+        return DynamicLibrary.process();
+      }
+      rethrow;
+    }
+  }
+
+  static String _safeUtf8ToDart(Pointer<Utf8> ptr) {
+    if (ptr == nullptr) return '';
+    try {
+      return ptr.toDartString();
+    } catch (_) {
+      final length = ptr.length;
+      if (length <= 0) return '';
+      final bytes = ptr.cast<Uint8>().asTypedList(length);
+      return utf8.decode(bytes, allowMalformed: true);
+    }
   }
 
   void _loadFunctions() {
@@ -196,12 +220,17 @@ class VoiceEngineBridge {
   /// Returns an opaque handle. Throws on failure, with the native last_error.
   Pointer<Void> create(String jsonConfig) {
     final cfgPtr = jsonConfig.toNativeUtf8();
-    final handle = _create(cfgPtr);
-    calloc.free(cfgPtr);
+    final Pointer<Void> handle;
+    try {
+      handle = _create(cfgPtr);
+    } finally {
+      calloc.free(cfgPtr);
+    }
 
     if (handle == nullptr) {
       final errPtr = _lastError();
-      final error = errPtr == nullptr ? 'unknown error' : errPtr.toDartString();
+      final error =
+          errPtr == nullptr ? 'unknown error' : _safeUtf8ToDart(errPtr);
       throw Exception('voice_engine_create failed: $error');
     }
     return handle;
@@ -229,8 +258,12 @@ class VoiceEngineBridge {
       return const VoiceEnginePollResult(
           speaking: false, partial: '', finalized: [], segments: []);
     }
-    final jsonStr = resultPtr.toDartString();
-    _freeString(resultPtr);
+    final String jsonStr;
+    try {
+      jsonStr = _safeUtf8ToDart(resultPtr);
+    } finally {
+      _freeString(resultPtr);
+    }
 
     try {
       final j = jsonDecode(jsonStr) as Map<String, dynamic>;
@@ -287,7 +320,7 @@ class VoiceEngineBridge {
   /// Get the last error message from the native library.
   String? lastError() {
     final errPtr = _lastError();
-    return errPtr == nullptr ? null : errPtr.toDartString();
+    return errPtr == nullptr ? null : _safeUtf8ToDart(errPtr);
   }
 
   /// Decode any audio file supported by the OS (MP3, AAC, M4A, WAV, etc.)
@@ -312,15 +345,16 @@ class VoiceEngineBridge {
       if (samplesPtr == nullptr) {
         return null;
       }
-      final n = outNPtr.value;
-      if (n <= 0) {
+      try {
+        final n = outNPtr.value;
+        if (n <= 0) {
+          return null;
+        }
+        final list = samplesPtr.asTypedList(n);
+        return Float32List.fromList(list);
+      } finally {
         _freeSamples(samplesPtr);
-        return null;
       }
-      final list = samplesPtr.asTypedList(n);
-      final result = Float32List.fromList(list);
-      _freeSamples(samplesPtr);
-      return result;
     } catch (e) {
       print('decodeAudioFile error: $e');
       return null;

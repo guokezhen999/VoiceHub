@@ -1,7 +1,8 @@
 #include "simulst_ffi.h"
 
 #include <cstring>
-#include <mutex>
+#include <exception>
+#include <memory>
 #include <string>
 
 #include "nlohmann/json.hpp"
@@ -10,11 +11,9 @@
 
 namespace {
 
-std::mutex g_error_mutex;
-std::string g_last_error;
+thread_local std::string g_last_error;
 
 void SetError(const std::string& msg) {
-  std::lock_guard<std::mutex> lock(g_error_mutex);
   g_last_error = msg;
 }
 
@@ -110,105 +109,159 @@ struct SimulstHandle {
 };
 
 SimulstHandle* simulst_create(const char* json_config) {
-  g_last_error.clear();
-  if (!json_config) {
-    SetError("json_config is null");
-    return nullptr;
-  }
-
-  simulst::SimulstConfig cfg;
   try {
-    nlohmann::json j = nlohmann::json::parse(json_config);
-    ApplyJsonToConfig(j, &cfg, true);
-  } catch (const std::exception& e) {
-    SetError(std::string("invalid json config: ") + e.what());
-    return nullptr;
-  }
+    g_last_error.clear();
+    if (!json_config) {
+      SetError("json_config is null");
+      return nullptr;
+    }
 
-  auto* handle = new SimulstHandle();
-  if (!handle->pipeline.Init(cfg)) {
-    SetError(handle->pipeline.LastError());
-    delete handle;
+    simulst::SimulstConfig cfg;
+    try {
+      nlohmann::json j = nlohmann::json::parse(json_config);
+      ApplyJsonToConfig(j, &cfg, true);
+    } catch (const std::exception& e) {
+      SetError(std::string("invalid json config: ") + e.what());
+      return nullptr;
+    }
+
+    auto handle = std::make_unique<SimulstHandle>();
+    if (!handle->pipeline.Init(cfg)) {
+      SetError(handle->pipeline.LastError());
+      return nullptr;
+    }
+    return handle.release();
+  } catch (const std::exception& e) {
+    SetError(e.what());
+    return nullptr;
+  } catch (...) {
+    SetError("unknown C++ exception in simulst_create");
     return nullptr;
   }
-  return handle;
 }
 
 int32_t simulst_set_tasks(SimulstHandle* handle, const char* json_tasks) {
-  if (!handle) {
-    SetError("handle is null");
-    return 0;
-  }
-  if (!json_tasks) {
-    SetError("json_tasks is null");
-    return 0;
-  }
-
-  simulst::SimulstConfig cfg = handle->pipeline.Config();
-
   try {
-    nlohmann::json j = nlohmann::json::parse(json_tasks);
-    if (j.contains("enable_transcribe")) {
-      cfg.enable_transcribe = ParseBoolField(j, "enable_transcribe", cfg.enable_transcribe);
+    g_last_error.clear();
+    if (!handle) {
+      SetError("handle is null");
+      return 0;
     }
-    if (j.contains("enable_translate")) {
-      cfg.enable_translate = ParseBoolField(j, "enable_translate", cfg.enable_translate);
+    if (!json_tasks) {
+      SetError("json_tasks is null");
+      return 0;
     }
-    if (j.contains("transcribe_lang")) {
-      cfg.transcribe_lang = j.value("transcribe_lang", cfg.transcribe_lang);
+
+    simulst::SimulstConfig cfg = handle->pipeline.Config();
+
+    try {
+      nlohmann::json j = nlohmann::json::parse(json_tasks);
+      if (j.contains("enable_transcribe")) {
+        cfg.enable_transcribe = ParseBoolField(j, "enable_transcribe", cfg.enable_transcribe);
+      }
+      if (j.contains("enable_translate")) {
+        cfg.enable_translate = ParseBoolField(j, "enable_translate", cfg.enable_translate);
+      }
+      if (j.contains("transcribe_lang")) {
+        cfg.transcribe_lang = j.value("transcribe_lang", cfg.transcribe_lang);
+      }
+      if (j.contains("translate_lang")) {
+        cfg.translate_lang = j.value("translate_lang", cfg.translate_lang);
+      }
+      if (j.contains("prompt")) {
+        cfg.prompt = j.value("prompt", cfg.prompt);
+      }
+    } catch (const std::exception& e) {
+      SetError(std::string("invalid json tasks: ") + e.what());
+      return 0;
     }
-    if (j.contains("translate_lang")) {
-      cfg.translate_lang = j.value("translate_lang", cfg.translate_lang);
+
+    if (!cfg.enable_transcribe && !cfg.enable_translate) {
+      SetError("at least one of enable_transcribe or enable_translate must be true");
+      return 0;
     }
-    if (j.contains("prompt")) {
-      cfg.prompt = j.value("prompt", cfg.prompt);
+
+    if (!handle->pipeline.SetTasks(cfg)) {
+      SetError(handle->pipeline.LastError());
+      return 0;
     }
+    return 1;
   } catch (const std::exception& e) {
-    SetError(std::string("invalid json tasks: ") + e.what());
+    SetError(e.what());
+    return 0;
+  } catch (...) {
+    SetError("unknown C++ exception in simulst_set_tasks");
     return 0;
   }
-
-  if (!cfg.enable_transcribe && !cfg.enable_translate) {
-    SetError("at least one of enable_transcribe or enable_translate must be true");
-    return 0;
-  }
-
-  if (!handle->pipeline.SetTasks(cfg)) {
-    SetError(handle->pipeline.LastError());
-    return 0;
-  }
-  return 1;
 }
 
 void simulst_accept_waveform(SimulstHandle* handle, const float* samples, int32_t n) {
-  if (!handle) return;
-  handle->pipeline.AcceptWaveform(samples, n);
+  try {
+    if (!handle) return;
+    handle->pipeline.AcceptWaveform(samples, n);
+  } catch (const std::exception& e) {
+    SetError(e.what());
+  } catch (...) {
+    SetError("unknown C++ exception in simulst_accept_waveform");
+  }
 }
 
 const char* simulst_poll(SimulstHandle* handle) {
-  if (!handle) {
-    SetError("handle is null");
+  try {
+    g_last_error.clear();
+    if (!handle) {
+      SetError("handle is null");
+      return nullptr;
+    }
+    return ToHeap(handle->pipeline.PollJson());
+  } catch (const std::exception& e) {
+    SetError(e.what());
+    return nullptr;
+  } catch (...) {
+    SetError("unknown C++ exception in simulst_poll");
     return nullptr;
   }
-  return ToHeap(handle->pipeline.PollJson());
 }
 
 void simulst_flush(SimulstHandle* handle) {
-  if (!handle) return;
-  handle->pipeline.Flush();
+  try {
+    if (!handle) return;
+    handle->pipeline.Flush();
+  } catch (const std::exception& e) {
+    SetError(e.what());
+  } catch (...) {
+    SetError("unknown C++ exception in simulst_flush");
+  }
 }
 
 void simulst_reset(SimulstHandle* handle) {
-  if (!handle) return;
-  handle->pipeline.Reset();
+  try {
+    if (!handle) return;
+    handle->pipeline.Reset();
+  } catch (const std::exception& e) {
+    SetError(e.what());
+  } catch (...) {
+    SetError("unknown C++ exception in simulst_reset");
+  }
 }
 
-void simulst_destroy(SimulstHandle* handle) { delete handle; }
+void simulst_destroy(SimulstHandle* handle) {
+  try {
+    delete handle;
+  } catch (...) {}
+}
 
-void simulst_free_string(const char* str) { delete[] str; }
+void simulst_free_string(const char* str) {
+  try {
+    delete[] str;
+  } catch (...) {}
+}
 
 const char* simulst_last_error() {
-  std::lock_guard<std::mutex> lock(g_error_mutex);
-  if (g_last_error.empty()) return nullptr;
-  return g_last_error.c_str();
+  try {
+    if (g_last_error.empty()) return nullptr;
+    return g_last_error.c_str();
+  } catch (...) {
+    return nullptr;
+  }
 }

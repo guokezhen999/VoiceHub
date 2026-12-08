@@ -44,6 +44,7 @@ class _AsrScreenState extends State<AsrScreen> {
     super.initState();
     _audioRecorder = AudioRecorder();
     _recordSub = _audioRecorder.onStateChanged().listen((recordState) {
+      if (!mounted) return;
       setState(() {
         _recordState = recordState;
       });
@@ -53,10 +54,12 @@ class _AsrScreenState extends State<AsrScreen> {
   }
 
   Future<void> _loadModels() async {
+    if (!mounted) return;
     setState(() {
       _loadingModels = true;
     });
     final models = await ModelManager.getModels('asr');
+    if (!mounted) return;
     setState(() {
       _allModels = models;
       _loadingModels = false;
@@ -112,6 +115,10 @@ class _AsrScreenState extends State<AsrScreen> {
 
     try {
       await _asr.initialize(_selectedModel!);
+      if (!mounted) {
+        await _asr.deinitialize();
+        return;
+      }
 
       setState(() {
         _isConfigExpanded = false;
@@ -122,6 +129,7 @@ class _AsrScreenState extends State<AsrScreen> {
       );
     } catch (e) {
       debugPrint('ASR Init Error: $e');
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Failed to initialize ASR: $e')),
       );
@@ -134,6 +142,7 @@ class _AsrScreenState extends State<AsrScreen> {
     try {
       if (await _audioRecorder.hasPermission()) {
         await _asr.reset();
+        if (!mounted) return;
 
         setState(() {
           _currentResult = "";
@@ -148,6 +157,7 @@ class _AsrScreenState extends State<AsrScreen> {
   }
 
   void _onPoll(VoiceEnginePollResult r) {
+    if (!mounted) return;
     setState(() {
       for (final f in r.finalized) {
         var text = AsrService.stripLeadingPuncs(f);
@@ -184,9 +194,12 @@ class _AsrScreenState extends State<AsrScreen> {
 
     if (_asr.isInitialized) {
       final r = await _asr.flushAndPoll();
-      _onPoll(r);
+      if (mounted) {
+        _onPoll(r);
+      }
     }
 
+    if (!mounted) return;
     setState(() {
       _currentResult = "";
       _updateTranscript();
@@ -773,6 +786,7 @@ class _AsrScreenState extends State<AsrScreen> {
     ModelManager.changeNotifier.removeListener(_loadModels);
     _recordSub?.cancel();
     _audioStreamSub?.cancel();
+    _transcriptController.dispose();
     _audioRecorder.dispose();
     _asr.deinitialize();
     super.dispose();

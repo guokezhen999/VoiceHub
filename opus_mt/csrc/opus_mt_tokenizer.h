@@ -26,6 +26,9 @@ class OpusMtTokenizer {
   OpusMtTokenizer() = default;
   ~OpusMtTokenizer() = default;
 
+  OpusMtTokenizer(const OpusMtTokenizer&) = delete;
+  OpusMtTokenizer& operator=(const OpusMtTokenizer&) = delete;
+
   bool LoadVocab(const std::string& vocab_json_path);
   bool LoadSourceSpm(const std::string& spm_path);
   bool LoadTargetSpm(const std::string& spm_path);
@@ -57,11 +60,8 @@ class OpusMtTokenizer {
   std::vector<std::string> PreTokenize(std::string_view text) const;
 
   struct TrieNode {
-    std::unordered_map<char32_t, TrieNode*> children;
+    std::unordered_map<char32_t, std::unique_ptr<TrieNode>> children;
     int32_t token_id = -1;
-    ~TrieNode() {
-      for (auto& [_, child] : children) delete child;
-    }
   };
 
   void BuildTrie();
@@ -69,7 +69,7 @@ class OpusMtTokenizer {
 
   std::unordered_map<std::string, int32_t> vocab_;
   std::vector<std::string> id_to_token_;
-  TrieNode* trie_root_ = nullptr;
+  std::unique_ptr<TrieNode> trie_root_;
 
 #ifdef OPUS_MT_USE_SENTENCEPIECE
   std::unique_ptr<sentencepiece::SentencePieceProcessor> source_spm_;

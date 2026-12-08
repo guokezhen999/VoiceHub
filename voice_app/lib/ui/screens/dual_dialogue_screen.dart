@@ -66,6 +66,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
   late final AudioPlayer _audioPlayer;
   StreamSubscription<RecordState>? _recordSub;
   StreamSubscription<Uint8List>? _audioStreamSub;
+  StreamSubscription<PlayerState>? _playerStateSub;
 
   final _sideA = _SideEngines();
   final _sideB = _SideEngines();
@@ -114,6 +115,8 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
   final List<Float32List> _sessionAudioChunks = [];
   int _recordedSampleCount = 0;
   int _samplesAtRecordingStart = 0;
+  int _lastSavedWavSampleCount = -1;
+  String _lastSavedAudioPath = '';
 
   @override
   void initState() {
@@ -122,14 +125,17 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     _audioPlayer = AudioPlayer();
 
     _recordSub = _audioRecorder.onStateChanged().listen((recordState) {
+      if (!mounted) return;
       setState(() {
         _isRecording = recordState == RecordState.record;
       });
     });
 
-    _audioPlayer.onPlayerStateChanged.listen((state) {
+    _playerStateSub = _audioPlayer.onPlayerStateChanged.listen((state) {
       if (state == PlayerState.completed || state == PlayerState.stopped) {
-        _playCompleter?.complete();
+        if (_playCompleter != null && !_playCompleter!.isCompleted) {
+          _playCompleter!.complete();
+        }
         _playCompleter = null;
       }
     });
@@ -140,18 +146,24 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
 
   @override
   void dispose() {
+    ModelManager.changeNotifier.removeListener(_loadModels);
     _persistDebounce?.cancel();
-    _deinitializeAll();
     _recordSub?.cancel();
     _audioStreamSub?.cancel();
+    _playerStateSub?.cancel();
+    if (_playCompleter != null && !_playCompleter!.isCompleted) {
+      _playCompleter!.complete();
+    }
+    _playCompleter = null;
     _audioRecorder.dispose();
     _audioPlayer.dispose();
     _scrollController.dispose();
-    ModelManager.changeNotifier.removeListener(_loadModels);
+    _deinitializeAll(stopRecorder: false);
     super.dispose();
   }
 
   Future<void> _loadModels() async {
+    if (!mounted) return;
     setState(() => _loadingModels = true);
     final asrs = await ModelManager.getModels('asr');
     final nmts = await ModelManager.getModels('nmt');
@@ -252,8 +264,13 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     return asrOk && mtOk && ttsOk;
   }
 
-  Future<void> _deinitializeAll() async {
-    await _stopRecordingInternal(flush: false);
+  Future<void> _deinitializeAll({bool stopRecorder = true}) async {
+    if (stopRecorder) {
+      await _stopRecordingInternal(flush: false);
+    } else {
+      _activeSide = null;
+      _livePartial = '';
+    }
     await _sideA.asr.deinitialize();
     await _sideB.asr.deinitialize();
     await _sideA.nmt?.release();
@@ -270,7 +287,9 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     _isProcessingTtsQueue = false;
     _isTtsPlaying = false;
     _currentlyPlayingSide = null;
-    _playCompleter?.complete();
+    if (_playCompleter != null && !_playCompleter!.isCompleted) {
+      _playCompleter!.complete();
+    }
     _playCompleter = null;
   }
 
@@ -309,15 +328,22 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
 
     try {
       await _deinitializeAll();
+      if (!mounted) return;
 
       // Each ASR loads in its own background isolate (same pattern as 同传).
       setState(() => _status = 'Loading ASR A...');
       await _sideA.asr.initialize(_sideA.asrModel!);
-      if (!mounted) return;
+      if (!mounted) {
+        await _deinitializeAll(stopRecorder: false);
+        return;
+      }
 
       setState(() => _status = 'Loading ASR B...');
       await _sideB.asr.initialize(_sideB.asrModel!);
-      if (!mounted) return;
+      if (!mounted) {
+        await _deinitializeAll(stopRecorder: false);
+        return;
+      }
 
       if (_mtMode == 'llm') {
         setState(() => _status = 'Loading shared LLM...');
@@ -333,27 +359,49 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
         final nmtA = NativeNmtService();
         await nmtA.loadModel(_sideA.nmtModel!);
         _sideA.nmt = nmtA;
-        if (!mounted) return;
+        if (!mounted) {
+          await _deinitializeAll(stopRecorder: false);
+          return;
+        }
 
         setState(() => _status = 'Loading NMT B→A...');
         final nmtB = NativeNmtService();
         await nmtB.loadModel(_sideB.nmtModel!);
         _sideB.nmt = nmtB;
       }
-      if (!mounted) return;
+      if (!mounted) {
+        await _deinitializeAll(stopRecorder: false);
+        return;
+      }
 
       if (_useTts) {
         // Yield between TTS loads so the UI can keep painting.
         setState(() => _status = 'Loading TTS A...');
         await Future<void>.delayed(Duration.zero);
+        if (!mounted) {
+          await _deinitializeAll(stopRecorder: false);
+          return;
+        }
         await _sideA.tts.initialize(_sideA.ttsModel!);
         _sideA.speakerId = 0;
-        if (!mounted) return;
+        if (!mounted) {
+          await _deinitializeAll(stopRecorder: false);
+          return;
+        }
 
         setState(() => _status = 'Loading TTS B...');
         await Future<void>.delayed(Duration.zero);
+        if (!mounted) {
+          await _deinitializeAll(stopRecorder: false);
+          return;
+        }
         await _sideB.tts.initialize(_sideB.ttsModel!);
         _sideB.speakerId = 0;
+      }
+
+      if (!mounted) {
+        await _deinitializeAll(stopRecorder: false);
+        return;
       }
 
       // New session for this initialization
@@ -366,8 +414,9 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
       _sessionAudioChunks.clear();
       _recordedSampleCount = 0;
       _samplesAtRecordingStart = 0;
+      _lastSavedWavSampleCount = -1;
+      _lastSavedAudioPath = '';
 
-      if (!mounted) return;
       setState(() {
         _isInitializing = false;
         _isConfigExpanded = false;
@@ -381,7 +430,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
         ),
       );
     } catch (e) {
-      await _deinitializeAll();
+      await _deinitializeAll(stopRecorder: mounted);
       if (!mounted) return;
       setState(() {
         _isInitializing = false;
@@ -447,6 +496,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
 
       final engines = _engines(side);
       await engines.asr.reset();
+      if (!mounted) return;
       _samplesAtRecordingStart = _recordedSampleCount;
 
       setState(() {
@@ -465,6 +515,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
       );
     } catch (e) {
       debugPrint('Dual dialogue recording error: $e');
+      if (!mounted) return;
       setState(() {
         _activeSide = null;
         _status = 'Ready';
@@ -489,6 +540,10 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
           final r = await engines.asr.flushAndPoll();
           _consumeFinalized(side, r);
         }
+        // Persist updated session WAV when recording stops/switches.
+        if (_bubbles.isNotEmpty) {
+          _persistHistory(immediate: true, writeWav: true);
+        }
       }
     } catch (e) {
       debugPrint('Dual dialogue stop error: $e');
@@ -509,6 +564,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
   }
 
   void _onAsrPoll(_SpeakerSide side, VoiceEnginePollResult r) {
+    if (!mounted) return;
     _consumeFinalized(side, r);
     final engines = _engines(side);
     setState(() {
@@ -547,11 +603,16 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
         start: segStart,
         end: segEnd,
       );
-      setState(() {
+      if (mounted) {
+        setState(() {
+          _bubbles.add(bubble);
+        });
+      } else {
         _bubbles.add(bubble);
-      });
+      }
       _scrollToBottom();
-      _persistHistory(immediate: true);
+      // Save JSON metadata immediately; defer full WAV write to turn/recording completion.
+      _persistHistory(immediate: true, writeWav: false);
 
       _sentenceQueue.add({'bubbleId': bubble.id, 'side': side, 'text': text});
       _processQueue();
@@ -563,6 +624,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     _isProcessingQueue = true;
 
     while (_sentenceQueue.isNotEmpty) {
+      if (!mounted) break;
       final entry = _sentenceQueue.removeAt(0);
       final bubbleId = entry['bubbleId'] as String;
       final side = entry['side'] as _SpeakerSide;
@@ -586,34 +648,34 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
 
       if (backend == null || !backend.isLoaded) {
         _updateBubbleMt(bubbleId, '[Error] MT not ready', done: true);
-        _persistHistory(immediate: true);
+        _persistHistory(immediate: true, writeWav: true);
         continue;
       }
 
       String translated = '';
       try {
         await for (final partial in backend.translateStream(sentence)) {
+          if (!mounted) break;
           translated = partial;
           _updateBubbleMt(bubbleId, partial, done: false);
-          _persistHistory(immediate: false);
         }
       } catch (e) {
         _updateBubbleMt(bubbleId, '[Error] $e', done: true);
-        _persistHistory(immediate: true);
+        _persistHistory(immediate: true, writeWav: true);
         continue;
       }
 
       final finalized = translated.trim();
       if (finalized.isEmpty) {
         _updateBubbleMt(bubbleId, '', done: true);
-        _persistHistory(immediate: true);
+        _persistHistory(immediate: true, writeWav: true);
         continue;
       }
 
       _updateBubbleMt(bubbleId, finalized, done: true);
-      _persistHistory(immediate: true);
+      _persistHistory(immediate: true, writeWav: true);
 
-      if (_useTts) {
+      if (_useTts && mounted) {
         // A spoke → play with TTS_B (target language); B spoke → TTS_A
         final ttsSide = side == _SpeakerSide.a ? _SpeakerSide.b : _SpeakerSide.a;
         _ttsQueue.add({'text': finalized, 'ttsSide': ttsSide});
@@ -646,6 +708,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     _isProcessingTtsQueue = true;
 
     while (_ttsQueue.isNotEmpty) {
+      if (!mounted) break;
       final entry = _ttsQueue.removeAt(0);
       final text = entry['text'] as String;
       final ttsSide = entry['ttsSide'] as _SpeakerSide;
@@ -668,10 +731,11 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
           prefix: 'tts-dual-${ttsSide == _SpeakerSide.a ? 'a' : 'b'}',
           suffix: '-sid-${engines.speakerId}-speed-${engines.ttsSpeed.toStringAsFixed(1)}',
         );
+        if (!mounted) break;
 
         _playCompleter = Completer<void>();
         await _audioPlayer.play(DeviceFileSource(result.wavPath));
-        await _playCompleter!.future;
+        await _playCompleter?.future;
       } catch (e) {
         debugPrint('Dual dialogue TTS error: $e');
       } finally {
@@ -697,7 +761,9 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
   Future<void> _stopTts() async {
     _ttsQueue.clear();
     await _audioPlayer.stop();
-    _playCompleter?.complete();
+    if (_playCompleter != null && !_playCompleter!.isCompleted) {
+      _playCompleter!.complete();
+    }
     _playCompleter = null;
     if (!mounted) return;
     setState(() {
@@ -778,12 +844,14 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     return all;
   }
 
-  void _persistHistory({required bool immediate}) {
+  void _persistHistory({required bool immediate, bool writeWav = true}) {
     if (_currentSessionId == null || _bubbles.isEmpty) return;
 
     Future<void> enqueueSave() {
       final prev = _persistInFlight ?? Future<void>.value();
-      final next = prev.catchError((_) {}).then((_) => _writeHistorySnapshot());
+      final next = prev
+          .catchError((_) {})
+          .then((_) => _writeHistorySnapshot(writeWav: writeWav));
       _persistInFlight = next;
       return next;
     }
@@ -797,21 +865,31 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     }
   }
 
-  Future<void> _writeHistorySnapshot() async {
+  Future<void> _writeHistorySnapshot({bool writeWav = true}) async {
     if (_currentSessionId == null || _bubbles.isEmpty) return;
 
     try {
-      final samples = _concatSessionAudio();
-      final audioPath = await DualDialogueHistoryStore.saveVadAudioWav(
-        id: _currentSessionId!,
-        samples: samples,
-      );
+      String audioPath = _lastSavedAudioPath;
+      int sampleCount = _recordedSampleCount;
+      if (writeWav &&
+          (audioPath.isEmpty || sampleCount != _lastSavedWavSampleCount)) {
+        final samples = _concatSessionAudio();
+        audioPath = await DualDialogueHistoryStore.saveVadAudioWav(
+          id: _currentSessionId!,
+          samples: samples,
+        );
+        _lastSavedAudioPath = audioPath;
+        _lastSavedWavSampleCount = sampleCount;
+      }
 
       // Preserve any translations already on disk if a concurrent ASR-only
       // snapshot races ahead of MT completion.
       final existing = await DualDialogueHistoryStore.load(_currentSessionId!);
       final existingMtByKey = <String, String>{};
       if (existing != null) {
+        if (audioPath.isEmpty && existing.audioPath.isNotEmpty) {
+          audioPath = existing.audioPath;
+        }
         for (final t in existing.turns) {
           final key = '${t.side}|${t.asr}';
           if (t.mt.trim().isNotEmpty) {
@@ -836,7 +914,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
         );
       }).toList();
 
-      double duration = samples.length / 16000.0;
+      double duration = sampleCount / 16000.0;
       for (final t in turns) {
         if (t.end > duration) duration = t.end;
       }
@@ -855,9 +933,6 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
       await DualDialogueHistoryStore.save(session);
     } catch (e) {
       debugPrint('Failed to save dual dialogue history: $e');
-    } finally {
-      // Clear only if we are still the tail of the chain.
-      // (Subsequent enqueues replace _persistInFlight with a longer chain.)
     }
   }
 
@@ -884,6 +959,8 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     _sessionAudioChunks.clear();
     _recordedSampleCount = 0;
     _samplesAtRecordingStart = 0;
+    _lastSavedWavSampleCount = -1;
+    _lastSavedAudioPath = '';
     if (_isEnginesReady) {
       final now = DateTime.now();
       _currentSessionId = DualDialogueHistoryStore.newId();

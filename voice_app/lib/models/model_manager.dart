@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
 import 'dart:isolate';
@@ -133,11 +134,48 @@ class LanguageManager {
   }
 }
 
+class _ModelCacheEntry<T> {
+  final int signature;
+  final T value;
+  const _ModelCacheEntry(this.signature, this.value);
+}
+
 class ModelInfo {
   final String name;
   final String language;
   final String path; // Root folder path of the model
   final String type; // 'asr', 'tts', 'nmt', 'llm', or 'simulst'
+
+  // Lightweight cross-instance caches so fresh ModelInfo objects returned by
+  // ModelManager.getModels() do not re-scan large ONNX binaries or walk
+  // directories on every widget rebuild.
+  static final Map<String, _ModelCacheEntry<List<String>>> _staticLanguagesCache = {};
+  static final Map<String, _ModelCacheEntry<String>> _staticCasingCache = {};
+  static final Map<String, _ModelCacheEntry<bool>> _staticStreamingAsrCache = {};
+  static final Map<String, _ModelCacheEntry<String>> _staticTtsEngineTypeCache = {};
+  static final Map<String, _ModelCacheEntry<bool>> _staticIsValidCache = {};
+
+  static void invalidateCache([String? modelPath]) {
+    if (modelPath == null) {
+      _staticLanguagesCache.clear();
+      _staticCasingCache.clear();
+      _staticStreamingAsrCache.clear();
+      _staticTtsEngineTypeCache.clear();
+      _staticIsValidCache.clear();
+      return;
+    }
+    _staticLanguagesCache.removeWhere((k, _) => k.startsWith('$modelPath|'));
+    _staticCasingCache.removeWhere((k, _) => k.startsWith('$modelPath|'));
+    _staticStreamingAsrCache.removeWhere((k, _) => k.startsWith('$modelPath|'));
+    _staticTtsEngineTypeCache.removeWhere((k, _) => k.startsWith('$modelPath|'));
+    _staticIsValidCache.removeWhere((k, _) => k.startsWith('$modelPath|'));
+  }
+
+  List<String>? _languagesCache;
+  String? _casingCache;
+  bool? _isStreamingCache;
+  String? _ttsEngineTypeCache;
+  bool? _isValidCache;
 
   ModelInfo({
     required this.name,
@@ -145,6 +183,20 @@ class ModelInfo {
     required this.path,
     required this.type,
   });
+
+  int _computePathSignature() {
+    final rootStat = FileStat.statSync(path);
+    final metaPath = p.join(path, 'metadata.json');
+    final metaStat = FileStat.statSync(metaPath);
+    return Object.hash(
+      rootStat.type,
+      rootStat.size,
+      rootStat.modified.millisecondsSinceEpoch,
+      metaStat.type,
+      metaStat.size,
+      metaStat.modified.millisecondsSinceEpoch,
+    );
+  }
 
   @override
   bool operator ==(Object other) {
@@ -160,65 +212,97 @@ class ModelInfo {
   int get hashCode => Object.hash(name, language, path, type);
 
   List<String> get languages {
+    if (_languagesCache != null) return List<String>.unmodifiable(_languagesCache!);
+
+    final cacheKey = '$path|$type|$language';
+    final sig = _computePathSignature();
+    final cached = _staticLanguagesCache[cacheKey];
+    if (cached != null && cached.signature == sig) {
+      _languagesCache = cached.value;
+      return List<String>.unmodifiable(cached.value);
+    }
+
+    List<String> result;
     final metaFile = File(p.join(path, 'metadata.json'));
     if (metaFile.existsSync()) {
       try {
         final jsonStr = metaFile.readAsStringSync();
         final data = jsonDecode(jsonStr);
         if (data['languages'] != null) {
-          return List<String>.from(data['languages']);
+          result = List<String>.from(data['languages']);
+          _languagesCache = result;
+          _staticLanguagesCache[cacheKey] = _ModelCacheEntry(sig, result);
+          return List<String>.unmodifiable(result);
         }
       } catch (e) {
         print('Error reading metadata.json: $e');
       }
     }
     if (isQwen3Asr) {
-      return ['Chinese', 'English', 'Cantonese', 'Japanese', 'Korean', 'Spanish', 'French', 'German', 'Russian'];
+      result = const ['Chinese', 'English', 'Cantonese', 'Japanese', 'Korean', 'Spanish', 'French', 'German', 'Russian'];
+    } else {
+      result = [language];
     }
-    return [language];
+    _languagesCache = result;
+    _staticLanguagesCache[cacheKey] = _ModelCacheEntry(sig, result);
+    return List<String>.unmodifiable(result);
   }
 
   String get casing {
     // LLM models don't have a tokenizer casing concept.
     if (type == 'llm') return 'mixed';
+    if (_casingCache != null) return _casingCache!;
 
-    String? storedCasing;
+    final cacheKey = '$path|$type';
+    final sig = _computePathSignature();
+    final cached = _staticCasingCache[cacheKey];
+    if (cached != null && cached.signature == sig) {
+      _casingCache = cached.value;
+      return cached.value;
+    }
+
     final metaFile = File(p.join(path, 'metadata.json'));
     if (metaFile.existsSync()) {
       try {
         final jsonStr = metaFile.readAsStringSync();
         final data = jsonDecode(jsonStr);
-        if (data['casing'] != null) {
-          storedCasing = data['casing'] as String;
+        if (data['casing'] is String && (data['casing'] as String).isNotEmpty) {
+          final stored = data['casing'] as String;
+          _casingCache = stored;
+          _staticCasingCache[cacheKey] = _ModelCacheEntry(sig, stored);
+          return stored;
         }
       } catch (e) {
         print('Error reading metadata.json for casing: $e');
       }
     }
 
-    // Always run detection to ensure correctness and handle updates/migrations
     final tokFile = tokensPath != null ? File(tokensPath!) : null;
     final detected = (tokFile != null && tokFile.existsSync())
         ? _detectTokensCasing(tokFile)
         : 'mixed';
 
-    if (storedCasing != detected) {
-      _updateMetadataKey('casing', detected);
-    }
+    // Persist detected casing silently (never trigger notifyChange inside a getter).
+    _updateMetadataKeySilently('casing', detected);
+    _casingCache = detected;
+    _staticCasingCache[cacheKey] = _ModelCacheEntry(_computePathSignature(), detected);
     return detected;
   }
 
-  void _updateMetadataKey(String key, dynamic value) {
+  void _updateMetadataKeySilently(String key, dynamic value) {
     final metaFile = File(p.join(path, 'metadata.json'));
     try {
       Map<String, dynamic> data = {};
       if (metaFile.existsSync()) {
         final jsonStr = metaFile.readAsStringSync();
-        data = Map<String, dynamic>.from(jsonDecode(jsonStr));
+        final decoded = jsonDecode(jsonStr);
+        if (decoded is Map) {
+          data = Map<String, dynamic>.from(decoded);
+        }
       }
+      if (data[key] == value) return;
       data[key] = value;
       metaFile.writeAsStringSync(jsonEncode(data));
-      ModelManager.notifyChange();
     } catch (e) {
       print('Error updating metadata.json for $key: $e');
     }
@@ -270,10 +354,19 @@ class ModelInfo {
   Future<void> updateLanguages(List<String> langs) async {
     final metaFile = File(p.join(path, 'metadata.json'));
     try {
-      final data = {
-        'languages': langs,
-      };
+      Map<String, dynamic> data = {};
+      if (await metaFile.exists()) {
+        try {
+          final decoded = jsonDecode(await metaFile.readAsString());
+          if (decoded is Map) {
+            data = Map<String, dynamic>.from(decoded);
+          }
+        } catch (_) {}
+      }
+      data['languages'] = List<String>.from(langs);
       await metaFile.writeAsString(jsonEncode(data));
+      _languagesCache = List<String>.from(langs);
+      invalidateCache(path);
       ModelManager.notifyChange();
     } catch (e) {
       print('Error writing metadata.json: $e');
@@ -448,35 +541,63 @@ class ModelInfo {
 
   bool get isQwen3Asr => isQwen3AsrGguf;
 
-  bool? _isStreamingCache;
   bool get isStreamingASR {
     if (type != 'asr') return false;
-    if (isQwen3Asr) return true;
     if (_isStreamingCache != null) return _isStreamingCache!;
+
+    final cacheKey = '$path|asr';
+    final sig = _computePathSignature();
+    final cached = _staticStreamingAsrCache[cacheKey];
+    if (cached != null && cached.signature == sig) {
+      _isStreamingCache = cached.value;
+      return cached.value;
+    }
+
+    if (isQwen3Asr) {
+      _isStreamingCache = true;
+      _staticStreamingAsrCache[cacheKey] = _ModelCacheEntry(sig, true);
+      return true;
+    }
 
     final encPath = asrEncoderPath;
     if (encPath == null) {
       _isStreamingCache = false;
+      _staticStreamingAsrCache[cacheKey] = _ModelCacheEntry(sig, false);
       return false;
     }
 
     final file = File(encPath);
     if (!file.existsSync()) {
       _isStreamingCache = false;
+      _staticStreamingAsrCache[cacheKey] = _ModelCacheEntry(sig, false);
       return false;
     }
+
+    const pattern = [101, 110, 99, 111, 100, 101, 114, 95, 100, 105, 109, 115];
+    const overlap = 11; // pattern.length - 1
+    const chunkSize = 1024 * 1024; // 1MB chunk
+    bool found = false;
 
     try {
       final raf = file.openSync();
       try {
-        final buffer = Uint8List(1024 * 1024); // 1MB buffer
+        final buffer = Uint8List(overlap + chunkSize);
+        int carry = 0;
         while (true) {
-          final bytesRead = raf.readIntoSync(buffer);
+          final bytesRead = raf.readIntoSync(buffer, carry, carry + chunkSize);
           if (bytesRead <= 0) break;
 
-          if (_searchBytes(buffer, bytesRead, const [101, 110, 99, 111, 100, 101, 114, 95, 100, 105, 109, 115])) {
-            _isStreamingCache = true;
-            return true;
+          final totalLen = carry + bytesRead;
+          if (_searchBytes(buffer, totalLen, pattern)) {
+            found = true;
+            break;
+          }
+
+          if (totalLen >= overlap) {
+            buffer.setRange(0, overlap, buffer, totalLen - overlap);
+            carry = overlap;
+          } else {
+            carry = totalLen;
           }
         }
       } finally {
@@ -486,15 +607,27 @@ class ModelInfo {
       print('Error checking streaming ASR: $e');
     }
 
-    _isStreamingCache = false;
-    return false;
+    _isStreamingCache = found;
+    _staticStreamingAsrCache[cacheKey] = _ModelCacheEntry(sig, found);
+    return found;
   }
 
   bool get isStreaming {
     if (type == 'asr') {
       return isStreamingASR;
     } else if (type == 'tts') {
-      return ttsEncoderPath != null && ttsDecoderPath != null;
+      if (_isStreamingCache != null) return _isStreamingCache!;
+      final cacheKey = '$path|tts_streaming';
+      final sig = _computePathSignature();
+      final cached = _staticStreamingAsrCache[cacheKey];
+      if (cached != null && cached.signature == sig) {
+        _isStreamingCache = cached.value;
+        return cached.value;
+      }
+      final result = ttsEncoderPath != null && ttsDecoderPath != null;
+      _isStreamingCache = result;
+      _staticStreamingAsrCache[cacheKey] = _ModelCacheEntry(sig, result);
+      return result;
     }
     return false;
   }
@@ -584,7 +717,17 @@ class ModelInfo {
   }
 
   String get ttsEngineType {
-    String? _readMetaJsonModelType() {
+    if (_ttsEngineTypeCache != null) return _ttsEngineTypeCache!;
+
+    final cacheKey = '$path|tts_engine';
+    final sig = _computePathSignature();
+    final cached = _staticTtsEngineTypeCache[cacheKey];
+    if (cached != null && cached.signature == sig) {
+      _ttsEngineTypeCache = cached.value;
+      return cached.value;
+    }
+
+    String? readMetaJsonModelType() {
       final metaFile = File(p.join(path, 'metadata.json'));
       if (metaFile.existsSync()) {
         try {
@@ -597,47 +740,52 @@ class ModelInfo {
       return null;
     }
 
+    String resolved;
     if (ttsEncoderPath != null && ttsDecoderPath != null) {
-      final mt = _readMetaJsonModelType();
+      final mt = readMetaJsonModelType();
       if (mt == 'vits') {
-        return 'vits_online';
+        resolved = 'vits_online';
+      } else if (mt == 'matcha') {
+        resolved = 'matcha';
+      } else {
+        // No metadata.json or unrecognized type => default to vits
+        _updateMetadataKeySilently('model_type', 'vits');
+        resolved = 'vits_online';
       }
-      if (mt == 'matcha') {
-        return 'matcha';
-      }
-      // No metadata.json or unrecognized type => default to vits
-      _updateMetadataKey('model_type', 'vits');
-      return 'vits_online';
-    }
-
-    final mt = _readMetaJsonModelType();
-    if (mt != null) {
-      return mt;
-    }
-
-    final modelFile = ttsEncoderPath != null
-        ? File(ttsEncoderPath!)
-        : (ttsModelPath != null ? File(ttsModelPath!) : null);
-    if (modelFile != null && modelFile.existsSync()) {
-      try {
-        final raf = modelFile.openSync();
-        try {
-          final len = raf.lengthSync();
-          final bytesToRead = len < 128 * 1024 ? len : 128 * 1024;
-          final bytes = raf.readSync(bytesToRead);
-          final content = String.fromCharCodes(bytes);
-          if (content.contains('matcha')) {
-            _updateMetadataKey('model_type', 'matcha');
-            return 'matcha';
-          }
-        } finally {
-          raf.closeSync();
+    } else {
+      final mt = readMetaJsonModelType();
+      if (mt != null) {
+        resolved = mt;
+      } else {
+        String detected = 'vits';
+        final modelFile = ttsEncoderPath != null
+            ? File(ttsEncoderPath!)
+            : (ttsModelPath != null ? File(ttsModelPath!) : null);
+        if (modelFile != null && modelFile.existsSync()) {
+          try {
+            final raf = modelFile.openSync();
+            try {
+              final len = raf.lengthSync();
+              final bytesToRead = len < 128 * 1024 ? len : 128 * 1024;
+              final bytes = raf.readSync(bytesToRead);
+              final content = String.fromCharCodes(bytes);
+              if (content.contains('matcha')) {
+                detected = 'matcha';
+              }
+            } finally {
+              raf.closeSync();
+            }
+          } catch (_) {}
         }
-      } catch (_) {}
+        _updateMetadataKeySilently('model_type', detected);
+        resolved = detected;
+      }
     }
 
-    _updateMetadataKey('model_type', 'vits');
-    return 'vits';
+    _ttsEngineTypeCache = resolved;
+    _staticTtsEngineTypeCache[cacheKey] =
+        _ModelCacheEntry(_computePathSignature(), resolved);
+    return resolved;
   }
 
   String? get ttsModelPath {
@@ -719,29 +867,47 @@ class ModelInfo {
   }
 
   bool get isValid {
+    if (_isValidCache != null) return _isValidCache!;
+
+    final cacheKey = '$path|$type';
+    final sig = _computePathSignature();
+    final cached = _staticIsValidCache[cacheKey];
+    if (cached != null && cached.signature == sig) {
+      _isValidCache = cached.value;
+      return cached.value;
+    }
+
+    bool valid = false;
     if (type == 'asr') {
-      if (isQwen3Asr) return true;
-      return asrEncoderPath != null &&
-          asrDecoderPath != null &&
-          asrJoinerPath != null &&
-          tokensPath != null;
+      if (isQwen3Asr) {
+        valid = true;
+      } else {
+        valid = asrEncoderPath != null &&
+            asrDecoderPath != null &&
+            asrJoinerPath != null &&
+            tokensPath != null;
+      }
     } else if (type == 'tts') {
-      return (ttsModelPath != null || (ttsEncoderPath != null && ttsDecoderPath != null)) && tokensPath != null;
+      valid = (ttsModelPath != null || (ttsEncoderPath != null && ttsDecoderPath != null)) &&
+          tokensPath != null;
     } else if (type == 'nmt') {
-      return nmtEncoderPath != null &&
+      valid = nmtEncoderPath != null &&
           nmtDecoderPath != null &&
           nmtDecoderInitPath != null &&
           nmtVocabPath != null;
     } else if (type == 'llm') {
-      return llmModelPath != null;
+      valid = llmModelPath != null;
     } else if (type == 'simulst') {
-      return File(p.join(path, 'speechllm_meta.json')).existsSync() &&
+      valid = File(p.join(path, 'speechllm_meta.json')).existsSync() &&
           File(p.join(path, 'metadata.json')).existsSync() &&
           File(p.join(path, 'init_states.npz')).existsSync() &&
           simulstGgufPath != null &&
           _hasSimulstSpecialTokenPatch;
     }
-    return false;
+
+    _isValidCache = valid;
+    _staticIsValidCache[cacheKey] = _ModelCacheEntry(sig, valid);
+    return valid;
   }
 
   // Calculate total size of the model directory (or single file for file-based LLM).
@@ -931,6 +1097,74 @@ class ModelManager {
     return models;
   }
 
+  static Future<void> _runImportIsolate<T>({
+    required Future<void> Function(T) entryPoint,
+    required T Function(SendPort sendPort) buildParam,
+    required String fallbackError,
+    Function(double)? onProgress,
+  }) async {
+    final receivePort = ReceivePort();
+    final errorPort = ReceivePort();
+    final exitPort = ReceivePort();
+    final completer = Completer<void>();
+
+    late final StreamSubscription<dynamic> msgSub;
+    late final StreamSubscription<dynamic> errSub;
+    late final StreamSubscription<dynamic> exitSub;
+
+    msgSub = receivePort.listen((msg) {
+      if (msg is Map) {
+        if (msg['type'] == 'progress') {
+          onProgress?.call((msg['value'] as num).toDouble());
+        } else if (msg['type'] == 'success') {
+          if (!completer.isCompleted) completer.complete();
+        } else if (msg['type'] == 'error') {
+          if (!completer.isCompleted) {
+            completer.completeError(Exception(msg['message'] ?? fallbackError));
+          }
+        }
+      }
+    });
+
+    errSub = errorPort.listen((err) {
+      if (!completer.isCompleted) {
+        final detail =
+            err is List && err.isNotEmpty ? err.first.toString() : err.toString();
+        completer.completeError(Exception('$fallbackError: $detail'));
+      }
+    });
+
+    exitSub = exitPort.listen((_) {
+      // Allow any already-queued success/error message on receivePort to arrive first.
+      Future<void>.delayed(const Duration(milliseconds: 50), () {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            Exception('$fallbackError: worker isolate exited unexpectedly'),
+          );
+        }
+      });
+    });
+
+    Isolate? isolate;
+    try {
+      isolate = await Isolate.spawn(
+        entryPoint,
+        buildParam(receivePort.sendPort),
+        onError: errorPort.sendPort,
+        onExit: exitPort.sendPort,
+      );
+      await completer.future;
+    } finally {
+      await msgSub.cancel();
+      await errSub.cancel();
+      await exitSub.cancel();
+      receivePort.close();
+      errorPort.close();
+      exitPort.close();
+      isolate?.kill(priority: Isolate.immediate);
+    }
+  }
+
   static Future<void> importModelFromDirectory({
     required String srcPath,
     required String type,
@@ -943,34 +1177,19 @@ class ModelManager {
         ? p.join(typeRoot.path, modelName)
         : p.join(typeRoot.path, language, modelName);
 
-    final receivePort = ReceivePort();
-    final isolate = await Isolate.spawn(
-      _importDirectoryWorker,
-      _DirectoryIsolateParam(
-        sendPort: receivePort.sendPort,
+    await _runImportIsolate<_DirectoryIsolateParam>(
+      entryPoint: _importDirectoryWorker,
+      buildParam: (sendPort) => _DirectoryIsolateParam(
+        sendPort: sendPort,
         srcPath: srcPath,
         destPath: destPath,
         type: type,
       ),
+      fallbackError: 'Directory import failed',
+      onProgress: onProgress,
     );
 
-    try {
-      await for (final msg in receivePort) {
-        if (msg is Map) {
-          if (msg['type'] == 'progress') {
-            onProgress?.call(msg['value'] as double);
-          } else if (msg['type'] == 'success') {
-            break;
-          } else if (msg['type'] == 'error') {
-            throw Exception(msg['message'] ?? 'Directory import failed');
-          }
-        }
-      }
-    } finally {
-      receivePort.close();
-      isolate.kill();
-    }
-
+    ModelInfo.invalidateCache(destPath);
     notifyChange();
   }
 
@@ -1151,38 +1370,30 @@ class ModelManager {
     Function(double)? onProgress,
   }) async {
     final typeRoot = await getTypeRoot(type);
-    final String destPath = (type == 'llm' || type == 'simulst')
-        ? p.join(typeRoot.path, modelName)
-        : p.join(typeRoot.path, language, modelName);
+    final String destPath = type == 'llm'
+        ? p.join(
+            typeRoot.path,
+            modelName.toLowerCase().endsWith('.gguf')
+                ? modelName
+                : '$modelName.gguf',
+          )
+        : type == 'simulst'
+            ? p.join(typeRoot.path, modelName)
+            : p.join(typeRoot.path, language, modelName);
 
-    final receivePort = ReceivePort();
-    final isolate = await Isolate.spawn(
-      _importArchiveWorker,
-      _ArchiveIsolateParam(
-        sendPort: receivePort.sendPort,
+    await _runImportIsolate<_ArchiveIsolateParam>(
+      entryPoint: _importArchiveWorker,
+      buildParam: (sendPort) => _ArchiveIsolateParam(
+        sendPort: sendPort,
         archivePath: archivePath,
         destPath: destPath,
         type: type,
       ),
+      fallbackError: 'Archive import failed',
+      onProgress: onProgress,
     );
 
-    try {
-      await for (final msg in receivePort) {
-        if (msg is Map) {
-          if (msg['type'] == 'progress') {
-            onProgress?.call(msg['value'] as double);
-          } else if (msg['type'] == 'success') {
-            break;
-          } else if (msg['type'] == 'error') {
-            throw Exception(msg['message'] ?? 'Archive import failed');
-          }
-        }
-      }
-    } finally {
-      receivePort.close();
-      isolate.kill();
-    }
-
+    ModelInfo.invalidateCache(destPath);
     notifyChange();
   }
 
@@ -1276,16 +1487,14 @@ class ModelManager {
       if (type == 'llm') {
         // For LLM, extract only the .gguf file directly to the dest file path.
         final ggufEntry = importMap.entries.firstWhere(
-          (e) => e.value.endsWith('.gguf'),
+          (e) => e.value.toLowerCase().endsWith('.gguf'),
           orElse: () => const MapEntry('', ''),
         );
-        if (ggufEntry.key.isNotEmpty) {
-          final archiveFile = archiveFiles[ggufEntry.key];
-          if (archiveFile != null) {
-            await _writeArchiveFile(archiveFile, destPath);
-            sendPort.send({'type': 'progress', 'value': 1.0});
-          }
+        if (ggufEntry.key.isEmpty || archiveFiles[ggufEntry.key] == null) {
+          throw Exception('No .gguf file found in archive.');
         }
+        await _writeArchiveFile(archiveFiles[ggufEntry.key]!, destPath);
+        sendPort.send({'type': 'progress', 'value': 1.0});
       } else {
         int completed = 0;
         int total = importMap.length;
@@ -1350,35 +1559,23 @@ class ModelManager {
     Function(double)? onProgress,
   }) async {
     final typeRoot = await getTypeRoot('llm');
-    final destPath = p.join(typeRoot.path, '$modelName.gguf');
+    final fileName = modelName.toLowerCase().endsWith('.gguf')
+        ? modelName
+        : '$modelName.gguf';
+    final destPath = p.join(typeRoot.path, fileName);
 
-    final receivePort = ReceivePort();
-    final isolate = await Isolate.spawn(
-      _importLlmGgufWorker,
-      _LlmGgufIsolateParam(
-        sendPort: receivePort.sendPort,
+    await _runImportIsolate<_LlmGgufIsolateParam>(
+      entryPoint: _importLlmGgufWorker,
+      buildParam: (sendPort) => _LlmGgufIsolateParam(
+        sendPort: sendPort,
         sourceFilePath: sourceFilePath,
         destPath: destPath,
       ),
+      fallbackError: 'GGUF import failed',
+      onProgress: onProgress,
     );
 
-    try {
-      await for (final msg in receivePort) {
-        if (msg is Map) {
-          if (msg['type'] == 'progress') {
-            onProgress?.call(msg['value'] as double);
-          } else if (msg['type'] == 'success') {
-            break;
-          } else if (msg['type'] == 'error') {
-            throw Exception(msg['message'] ?? 'GGUF import failed');
-          }
-        }
-      }
-    } finally {
-      receivePort.close();
-      isolate.kill();
-    }
-
+    ModelInfo.invalidateCache(destPath);
     notifyChange();
   }
 
@@ -1584,6 +1781,7 @@ class ModelManager {
         await dir.delete(recursive: true);
       }
     }
+    ModelInfo.invalidateCache(model.path);
     notifyChange();
   }
 
@@ -1601,6 +1799,8 @@ class ModelManager {
         throw Exception('A model named "$newName" already exists.');
       }
       await file.rename(newPath);
+      ModelInfo.invalidateCache(model.path);
+      ModelInfo.invalidateCache(newPath);
       notifyChange();
       return;
     }
@@ -1620,6 +1820,8 @@ class ModelManager {
     }
 
     await oldDir.rename(newPath);
+    ModelInfo.invalidateCache(model.path);
+    ModelInfo.invalidateCache(newPath);
     notifyChange();
   }
 

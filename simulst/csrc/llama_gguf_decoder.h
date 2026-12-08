@@ -107,7 +107,7 @@ class LlamaGgufDecoder {
                    int32_t n_threads, std::string* error);
   std::vector<float> EmbedText(const std::string& text) const;
   std::vector<float> EmbedTokenId(int32_t token_id) const;
-  void PrefillEmbeddings(const float* embeddings, int32_t num_frames,
+  bool PrefillEmbeddings(const float* embeddings, int32_t num_frames,
                          bool want_logits);
   std::string AutoregressAfterAEnd(int32_t max_new_tokens,
                                    float repetition_penalty,

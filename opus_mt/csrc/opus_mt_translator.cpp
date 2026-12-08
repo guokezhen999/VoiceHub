@@ -103,7 +103,9 @@ struct OpusMtTranslator::OnnxState {
       OrtDeviceAllocator, OrtMemTypeDefault)};
   Ort::AllocatorWithDefaultOptions allocator;
 
-  // Decoder input names, cached for efficiency.
+  // Decoder input/output names, owned as std::string (avoids ORT allocator leaks).
+  std::vector<std::string> decoder_input_name_storage;
+  std::vector<std::string> decoder_output_name_storage;
   std::vector<const char*> decoder_input_names;
   std::vector<const char*> decoder_output_names;
 
@@ -178,7 +180,9 @@ bool OpusMtTranslator::InitOnnx(const OpusMtConfig& config) {
   // uses the actual model dimensions rather than hard-coded defaults.
   onnx_->num_decoder_layers = config.decoder_layers;
   onnx_->num_kv_heads = config.decoder_attention_heads;
-  onnx_->head_dim = config.d_model / config.decoder_attention_heads;
+  onnx_->head_dim = config.decoder_attention_heads > 0
+                        ? (config.d_model / config.decoder_attention_heads)
+                        : 0;
 
   // Configure session options
   onnx_->session_opts.SetIntraOpNumThreads(config.intra_op_num_threads);
@@ -221,20 +225,32 @@ bool OpusMtTranslator::InitOnnx(const OpusMtConfig& config) {
   // Cache input/output names for the decoder (used in the generation loop).
   {
     size_t num_inputs = onnx_->decoder_session->GetInputCount();
-    onnx_->decoder_input_names.resize(num_inputs);
+    onnx_->decoder_input_name_storage.clear();
+    onnx_->decoder_input_name_storage.reserve(num_inputs);
+    onnx_->decoder_input_names.clear();
+    onnx_->decoder_input_names.reserve(num_inputs);
     for (size_t i = 0; i < num_inputs; i++) {
       auto name = onnx_->decoder_session->GetInputNameAllocated(
           i, onnx_->allocator);
-      onnx_->decoder_input_names[i] = name.release();
+      onnx_->decoder_input_name_storage.emplace_back(name.get());
+    }
+    for (const auto& s : onnx_->decoder_input_name_storage) {
+      onnx_->decoder_input_names.push_back(s.c_str());
     }
   }
   {
     size_t num_outputs = onnx_->decoder_session->GetOutputCount();
-    onnx_->decoder_output_names.resize(num_outputs);
+    onnx_->decoder_output_name_storage.clear();
+    onnx_->decoder_output_name_storage.reserve(num_outputs);
+    onnx_->decoder_output_names.clear();
+    onnx_->decoder_output_names.reserve(num_outputs);
     for (size_t i = 0; i < num_outputs; i++) {
       auto name = onnx_->decoder_session->GetOutputNameAllocated(
           i, onnx_->allocator);
-      onnx_->decoder_output_names[i] = name.release();
+      onnx_->decoder_output_name_storage.emplace_back(name.get());
+    }
+    for (const auto& s : onnx_->decoder_output_name_storage) {
+      onnx_->decoder_output_names.push_back(s.c_str());
     }
   }
 
@@ -371,16 +387,23 @@ std::vector<float> OpusMtTranslator::RunDecoderStepInit(
   Ort::Value init_in_vals[] = {std::move(ids_tensor), std::move(enc_ft.tensor),
                                std::move(mask_tensor)};
   size_t num_init_outputs = onnx_->decoder_init_session->GetOutputCount();
-  std::vector<const char*> init_out_names(num_init_outputs);
+  std::vector<Ort::AllocatedStringPtr> init_out_name_ptrs;
+  std::vector<const char*> init_out_names;
+  init_out_name_ptrs.reserve(num_init_outputs);
+  init_out_names.reserve(num_init_outputs);
   for (size_t i = 0; i < num_init_outputs; i++) {
-    auto name = onnx_->decoder_init_session->GetOutputNameAllocated(
-        i, onnx_->allocator);
-    init_out_names[i] = name.release();
+    init_out_name_ptrs.push_back(
+        onnx_->decoder_init_session->GetOutputNameAllocated(i, onnx_->allocator));
+    init_out_names.push_back(init_out_name_ptrs.back().get());
   }
 
   auto outputs = onnx_->decoder_init_session->Run(
       onnx_->run_opts, init_inputs, init_in_vals, 3,
       init_out_names.data(), num_init_outputs);
+
+  if (outputs.empty()) {
+    return {};
+  }
 
   // logits: [1, 1, vocab_size]
   // Read as float32 regardless of underlying type (handles FP16).
@@ -392,21 +415,22 @@ std::vector<float> OpusMtTranslator::RunDecoderStepInit(
   int num_layers = onnx_->num_decoder_layers > 0
                        ? onnx_->num_decoder_layers
                        : config_.decoder_layers;
-  onnx_->kv_cache_data.resize(4 * num_layers);
-  onnx_->kv_cache_shapes.resize(4 * num_layers);
+  const size_t kv_outputs = outputs.size() > 1 ? outputs.size() - 1 : 0;
+  const size_t expected_kv = num_layers > 0 ? static_cast<size_t>(4 * num_layers) : 0;
+  const size_t kv_slots = std::max(expected_kv, kv_outputs);
+  onnx_->kv_cache_data.resize(kv_slots);
+  onnx_->kv_cache_shapes.resize(kv_slots);
   for (size_t i = 1; i < outputs.size(); i++) {
+    const size_t idx = i - 1;
+    if (idx >= onnx_->kv_cache_data.size() || idx >= onnx_->kv_cache_shapes.size()) break;
     auto& out = outputs[i];
     auto info = out.GetTensorTypeAndShapeInfo();
-    onnx_->kv_cache_shapes[i - 1] = info.GetShape();
+    onnx_->kv_cache_shapes[idx] = info.GetShape();
     // Store as float32 regardless of underlying tensor type.
-    onnx_->kv_cache_data[i - 1] = ReadTensorAsFloat32(out);
+    onnx_->kv_cache_data[idx] = ReadTensorAsFloat32(out);
   }
 
   onnx_->kv_cache_first_step = false;
-
-  for (size_t i = 0; i < num_init_outputs; i++) {
-    free(const_cast<char*>(init_out_names[i]));
-  }
 
   return logits;
 }
@@ -483,10 +507,10 @@ std::vector<float> OpusMtTranslator::RunDecoderStep(
                             : config_.decoder_attention_heads;
     int64_t head_dim = onnx_->head_dim > 0
                            ? onnx_->head_dim
-                           : static_cast<int64_t>(config_.d_model) / num_heads;
+                           : (num_heads > 0 ? static_cast<int64_t>(config_.d_model) / num_heads : 0);
 
     bool has_cache = !onnx_->kv_cache_data.empty();
-    int kv_count = static_cast<int>(onnx_->kv_cache_data.size());
+    size_t kv_count = std::min(onnx_->kv_cache_data.size(), onnx_->kv_cache_shapes.size());
 
     for (int32_t layer = 0; layer < num_layers; layer++) {
       for (int ki = 0; ki < 4; ki++) {
@@ -497,7 +521,7 @@ std::vector<float> OpusMtTranslator::RunDecoderStep(
         std::string name =
             "past_key_values." + std::to_string(layer) + "." + ktype;
 
-        int kv_idx = layer * 4 + ki;
+        size_t kv_idx = static_cast<size_t>(layer * 4 + ki);
         if (has_cache && kv_idx < kv_count) {
           auto& data = onnx_->kv_cache_data[kv_idx];
           auto& shape = onnx_->kv_cache_shapes[kv_idx];
@@ -541,6 +565,10 @@ std::vector<float> OpusMtTranslator::RunDecoderStep(
       onnx_->decoder_output_names.data(),
       onnx_->decoder_output_names.size());
 
+  if (outputs.empty()) {
+    return {};
+  }
+
   // The first output is logits: [1, dec_seq_len, vocab_size].
   // Read as float32 regardless of underlying type.
   auto& logits_tensor = outputs.front();
@@ -548,13 +576,16 @@ std::vector<float> OpusMtTranslator::RunDecoderStep(
 
   // Store updated KVs for next step (always float32 internally).
   if (onnx_->decoder_has_kv_cache && outputs.size() > 1) {
-    onnx_->kv_cache_data.resize(outputs.size() - 1);
-    onnx_->kv_cache_shapes.resize(outputs.size() - 1);
+    const size_t kv_slots = outputs.size() - 1;
+    onnx_->kv_cache_data.resize(kv_slots);
+    onnx_->kv_cache_shapes.resize(kv_slots);
     for (size_t i = 1; i < outputs.size(); i++) {
+      const size_t idx = i - 1;
+      if (idx >= onnx_->kv_cache_data.size() || idx >= onnx_->kv_cache_shapes.size()) break;
       auto& out = outputs[i];
       auto info = out.GetTensorTypeAndShapeInfo();
-      onnx_->kv_cache_shapes[i - 1] = info.GetShape();
-      onnx_->kv_cache_data[i - 1] = ReadTensorAsFloat32(out);
+      onnx_->kv_cache_shapes[idx] = info.GetShape();
+      onnx_->kv_cache_data[idx] = ReadTensorAsFloat32(out);
     }
   }
 
@@ -564,18 +595,22 @@ std::vector<float> OpusMtTranslator::RunDecoderStep(
 // ---- Softmax / argmax ------------------------------------------------------
 
 void OpusMtTranslator::Softmax(float* data, int32_t size) {
+  if (!data || size <= 0) return;
   float max_val = *std::max_element(data, data + size);
   float sum = 0.0f;
   for (int32_t i = 0; i < size; i++) {
     data[i] = std::exp(data[i] - max_val);
     sum += data[i];
   }
-  for (int32_t i = 0; i < size; i++) {
-    data[i] /= sum;
+  if (sum > 0.0f) {
+    for (int32_t i = 0; i < size; i++) {
+      data[i] /= sum;
+    }
   }
 }
 
 int32_t OpusMtTranslator::Argmax(const float* data, int32_t size) {
+  if (!data || size <= 0) return 0;
   return static_cast<int32_t>(
       std::distance(data, std::max_element(data, data + size)));
 }
@@ -693,7 +728,7 @@ std::string OpusMtTranslator::Translate(std::string_view source_text) {
   result["encoder_ms"] = encoder_ms;
   result["decoder_ms"] = decoder_ms;
   result["decoder_tokens"] = decoder_tokens;
-  return result.dump();
+  return result.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 std::string OpusMtTranslator::TranslateStreaming(
@@ -796,7 +831,7 @@ std::string OpusMtTranslator::TranslateStreaming(
   result["encoder_ms"] = encoder_ms;
   result["decoder_ms"] = decoder_ms;
   result["decoder_tokens"] = decoder_tokens;
-  return result.dump();
+  return result.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
 }
 
 }  // namespace opus_mt
