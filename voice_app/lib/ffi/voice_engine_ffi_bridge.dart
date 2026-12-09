@@ -20,6 +20,7 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -362,5 +363,14 @@ class VoiceEngineBridge {
       calloc.free(pathPtr);
       calloc.free(outNPtr);
     }
+  }
+
+  /// Decodes an audio/video file into 16kHz mono Float32 samples on a
+  /// background isolate so decoding never blocks the UI thread.
+  static Future<Float32List?> decodeAudioFileAsync(String path) {
+    return Isolate.run(() async {
+      await VoiceEngineBridge.init();
+      return VoiceEngineBridge.instance.decodeAudioFile(path);
+    });
   }
 }

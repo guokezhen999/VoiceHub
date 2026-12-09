@@ -1,945 +1,64 @@
-import 'dart:async';
-import 'dart:typed_data';
-import 'dart:collection';
 import 'package:flutter/material.dart';
-import 'package:record/record.dart';
-import 'package:audioplayers/audioplayers.dart';
 
-import 'package:voice_app/services/asr_service.dart';
-import 'package:voice_app/services/tts_service.dart';
+import 'package:voice_app/controllers/cascade_translation_controller.dart';
+import 'package:voice_app/main.dart';
 import 'package:voice_app/models/model_manager.dart';
-import 'package:voice_app/ui/widgets/model_management_sheet.dart';
-import 'package:voice_app/services/native_nmt_service.dart';
-import 'package:voice_app/services/llama_nmt_service.dart';
-import 'package:voice_app/services/nmt_service_common.dart';
-import 'package:voice_app/ffi/voice_engine_ffi_bridge.dart';
-import 'package:voice_app/main.dart'; // To access showPerfMetricsNotifier if needed
-
 import 'package:voice_app/services/cascade_history_store.dart';
-import 'package:voice_app/services/audio_file_history_store.dart';
 import 'package:voice_app/ui/widgets/audio_file_history_sheet.dart';
+import 'package:voice_app/ui/widgets/model_management_sheet.dart';
 import 'package:voice_app/ui/widgets/responsive_bilingual_text.dart';
-import 'package:voice_app/models/subtitle_segment.dart';
-
-/// A single segment pairing an ASR sentence with its MT translation.
-class _CascadeSegment {
-  String asr;
-  String mt;
-  double start;
-  double end;
-  _CascadeSegment({
-    required this.asr,
-    this.mt = '',
-    this.start = 0.0,
-    this.end = 0.0,
-  });
-}
 
 class CascadeTranslationScreen extends StatefulWidget {
   final bool showPerfMetrics;
-  const CascadeTranslationScreen({Key? key, this.showPerfMetrics = false}) : super(key: key);
+  const CascadeTranslationScreen({Key? key, this.showPerfMetrics = false})
+      : super(key: key);
 
   @override
-  State<CascadeTranslationScreen> createState() => _CascadeTranslationScreenState();
+  State<CascadeTranslationScreen> createState() =>
+      _CascadeTranslationScreenState();
 }
 
 class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
-  // Services
-  NmtBackend? _nmtBackend;
-  late final AudioRecorder _audioRecorder;
-  late final AudioPlayer _audioPlayer;
-
-  // Stream Subscriptions for Recording & Playback
-  StreamSubscription<RecordState>? _recordSub;
-  StreamSubscription<Uint8List>? _audioStreamSub;
-  StreamSubscription<PlayerState>? _playerStateSub;
-
-  // ASR Engine State
-  final AsrService _asr = AsrService();
-
-  // MT Engine State — isLoaded is tracked via _nmtBackend?.isLoaded
-
-  // TTS Engine State
-  final TtsService _ttsService = TtsService();
-
-  // Model Selection Lists
-  List<ModelInfo> _allAsrModels = [];
-  List<ModelInfo> _allNmtModels = [];
-  List<ModelInfo> _allLlmModels = [];
-  List<ModelInfo> _allTtsModels = [];
-  bool _loadingModels = true;
-  bool _isConfigExpanded = true;
-
-  // Selected Options
-  String _selectedSourceLang = 'Chinese';
-  String _selectedTargetLang = 'English';
-  String _mtMode = 'llm'; // 'nmt' (Opus MT) or 'llm' (Llama GGUF)
-  bool _useTts = true; // Option to enable/disable TTS
-
-  ModelInfo? _selectedAsrModel;
-  ModelInfo? _selectedNmtModel; // Marian ONNX
-  ModelInfo? _selectedLlmModel; // Llama GGUF
-  ModelInfo? _selectedTtsModel;
-
-  // TTS Settings
-  int _selectedSpeakerId = 0;
-  double _ttsSpeed = 1.0;
-
-  // Pipeline execution outputs
-  String _asrText = "";
-  String _mtText = "";
-  String _pipelineStatus = "Ready";
-  int _currentStep = 0; // 0: Idle, 1: ASR, 2: MT, 3: TTS/Playing, 4: Done
-
-  // ASR Real-time text accumulation
-  List<String> _sentences = [];
-  String _currentAsrResult = "";
-  int _sentenceIndex = 0;
-
-  // Paired ASR+MT segments for unified display
-  final List<_CascadeSegment> _cascadeSegments = [];
-  int _currentTranslatingIndex = -1;
-
-  // Performance Metrics
-  int? _mtInputTokens;
-  double? _mtEncoderMs;
-  int? _mtDecoderTokens;
-  double? _mtDecoderTokensPerSec;
-
-  double? _ttsElapsedSec;
-  double? _ttsAudioDurationSec;
-  double? _ttsRtf;
-
-  // Real-time sentence-by-sentence queue variables
-  final List<Map<String, dynamic>> _sentenceQueue = [];
-  bool _isProcessingQueue = false;
-  Completer<void>? _playCompleter;
-
-  // Independent TTS playback queue (non-blocking)
-  final List<String> _ttsQueue = [];
-  bool _isProcessingTtsQueue = false;
-  bool _isTtsPlaying = false;
-
-  // Audio recording collection for VAD history
-  final List<Float32List> _sessionAudioChunks = [];
-  int _recordedSampleCount = 0;
-  bool _hasSavedCurrentSession = false;
-
-  // Initialization loading status
-  bool _isInitializingASR = false;
-  bool _isInitializingMT = false;
-  bool _isInitializingTTS = false;
+  late final CascadeTranslationController _controller;
 
   @override
   void initState() {
     super.initState();
-    _audioRecorder = AudioRecorder();
-    _audioPlayer = AudioPlayer();
-
-    _recordSub = _audioRecorder.onStateChanged().listen((recordState) {
-      if (!mounted) return;
-      setState(() {
-        _isRecording = recordState == RecordState.record;
-      });
-    });
-
-    _playerStateSub = _audioPlayer.onPlayerStateChanged.listen((state) {
-      if (state == PlayerState.completed || state == PlayerState.stopped) {
-        if (_playCompleter != null && !_playCompleter!.isCompleted) {
-          _playCompleter!.complete();
-        }
-        _playCompleter = null;
-      }
-    });
-
-    _loadModels();
-    ModelManager.changeNotifier.addListener(_loadModels);
+    _controller = CascadeTranslationController();
   }
 
   @override
   void dispose() {
-    ModelManager.changeNotifier.removeListener(_loadModels);
-    _recordSub?.cancel();
-    _audioStreamSub?.cancel();
-    _playerStateSub?.cancel();
-    if (_playCompleter != null && !_playCompleter!.isCompleted) {
-      _playCompleter!.complete();
-    }
-    _playCompleter = null;
-    _deinitializeAll();
-    _audioRecorder.dispose();
-    _audioPlayer.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
-  bool _isRecording = false;
-
-  Future<void> _loadModels() async {
-    if (!mounted) return;
-    setState(() {
-      _loadingModels = true;
-    });
-
-    final asrs = await ModelManager.getModels('asr');
-    final nmts = await ModelManager.getModels('nmt');
-    final llms = await ModelManager.getModels('llm');
-    final ttss = await ModelManager.getModels('tts');
-
-    if (!mounted) return;
-    setState(() {
-      _allAsrModels = asrs;
-      _allNmtModels = nmts;
-      _allLlmModels = llms;
-      _allTtsModels = ttss;
-      _loadingModels = false;
-
-      _updateSelectedModels();
-    });
-  }
-
-  void _updateSelectedModels() {
-    // 1. ASR model based on source language
-    final asrList = _allAsrModels.where((m) => m.languages.contains(_selectedSourceLang)).toList();
-    if (asrList.isNotEmpty) {
-      if (_selectedAsrModel == null || !asrList.contains(_selectedAsrModel)) {
-        _selectedAsrModel = asrList.first;
-      }
-    } else {
-      _selectedAsrModel = null;
-    }
-
-    // 2. MT model based on target language + MT mode
-    if (_mtMode == 'nmt') {
-      final targetPair = '$_selectedSourceLang-$_selectedTargetLang';
-      final mtList = _allNmtModels.where((m) => m.language == targetPair).toList();
-      if (mtList.isNotEmpty) {
-        if (_selectedNmtModel == null || !mtList.contains(_selectedNmtModel)) {
-          _selectedNmtModel = mtList.first;
-        }
-      } else {
-        _selectedNmtModel = null;
-      }
-    } else {
-      if (_allLlmModels.isNotEmpty) {
-        if (_selectedLlmModel == null || !_allLlmModels.contains(_selectedLlmModel)) {
-          _selectedLlmModel = _allLlmModels.first;
-        }
-      } else {
-        _selectedLlmModel = null;
-      }
-    }
-
-    // 3. TTS model based on target language
-    final ttsList = _allTtsModels.where((m) => m.languages.contains(_selectedTargetLang)).toList();
-    if (ttsList.isNotEmpty) {
-      if (_selectedTtsModel == null || !ttsList.contains(_selectedTtsModel)) {
-        _selectedTtsModel = ttsList.first;
-      }
-    } else {
-      _selectedTtsModel = null;
-    }
-  }
-
-  Future<void> _deinitializeAll() async {
-    _deinitializeAsr();
-    await _deinitializeMt();
-    _deinitializeTts();
-    _sentenceQueue.clear();
-    _isProcessingQueue = false;
-    _ttsQueue.clear();
-    _isProcessingTtsQueue = false;
-    _isTtsPlaying = false;
-    if (_playCompleter != null && !_playCompleter!.isCompleted) {
-      _playCompleter!.complete();
-    }
-    _playCompleter = null;
-    _cascadeSegments.clear();
-    _currentTranslatingIndex = -1;
-    if (!mounted) return;
-    setState(() {
-      _pipelineStatus = "Ready (Not Initialized)";
-      _currentStep = 0;
-      _asrText = "";
-      _mtText = "";
-      _isConfigExpanded = true;
-    });
-  }
-
-  void _deinitializeAsr() {
-    _asr.deinitialize();
-  }
-
-  Future<void> _deinitializeMt() async {
-    await _nmtBackend?.release();
-    _nmtBackend = null;
-  }
-
-  void _applyLlmLanguages() {
-    final backend = _nmtBackend;
-    if (backend is LlamaNmtService && backend.isLoaded) {
-      backend.setLanguages(_selectedSourceLang, _selectedTargetLang);
-    }
-  }
-
-  void _onSourceLanguageChanged(String val) {
-    setState(() {
-      _selectedSourceLang = val;
-      _updateSelectedModels();
-    });
-    _deinitializeAsr();
-    _deinitializeTts();
-    if (_mtMode == 'llm') {
-      _applyLlmLanguages();
-    } else {
-      _deinitializeMt();
-    }
-  }
-
-  void _onTargetLanguageChanged(String val) {
-    setState(() {
-      _selectedTargetLang = val;
-      _updateSelectedModels();
-    });
-    _deinitializeTts();
-    if (_mtMode == 'llm') {
-      _applyLlmLanguages();
-    } else {
-      _deinitializeMt();
-    }
-  }
-
-  void _deinitializeTts() {
-    _ttsService.deinitialize();
-  }
-
   Future<void> _initializeAllEngines() async {
-    await _deinitializeAll();
-    if (!mounted) return;
-
-    // 1. Initialize ASR
-    if (_selectedAsrModel == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please select an ASR model first.')),
-      );
-      return;
-    }
-    setState(() => _isInitializingASR = true);
-    try {
-      await _asr.initialize(_selectedAsrModel!);
-      if (!mounted) {
-        await _deinitializeAll();
-        return;
-      }
-
-      setState(() {
-        _isInitializingASR = false;
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isInitializingASR = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('ASR Initialization Failed: $e')),
-      );
-      return;
-    }
-
-    // 2. Initialize MT
-    if (_mtMode == 'llm') {
-      if (_selectedLlmModel == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Please select an LLM model first.')),
-        );
-        return;
-      }
-      setState(() => _isInitializingMT = true);
-      try {
-        _nmtBackend = LlamaNmtService();
-        await _nmtBackend!.loadModel(
-          _selectedLlmModel!,
-          sourceLang: _selectedSourceLang,
-          targetLang: _selectedTargetLang,
-        );
-        if (!mounted) {
-          await _deinitializeAll();
-          return;
-        }
-        setState(() => _isInitializingMT = false);
-      } catch (e) {
-        await _nmtBackend?.release();
-        _nmtBackend = null;
-        if (!mounted) return;
-        setState(() => _isInitializingMT = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('LLM Initialization Failed: $e')),
-        );
-        return;
-      }
-    } else {
-      if (_selectedNmtModel == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Please select an Opus MT model first.')),
-        );
-        return;
-      }
-      setState(() => _isInitializingMT = true);
-      try {
-        _nmtBackend = NativeNmtService();
-        await _nmtBackend!.loadModel(_selectedNmtModel!);
-        if (!mounted) {
-          await _deinitializeAll();
-          return;
-        }
-        setState(() => _isInitializingMT = false);
-      } catch (e) {
-        await _nmtBackend?.release();
-        _nmtBackend = null;
-        if (!mounted) return;
-        setState(() => _isInitializingMT = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Opus MT Initialization Failed: $e')),
-        );
-        return;
-      }
-    }
-
-    // 3. Initialize TTS (if enabled)
-    if (_useTts) {
-      if (_selectedTtsModel == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Please select a TTS model first.')),
-        );
-        return;
-      }
-      setState(() => _isInitializingTTS = true);
-      try {
-        await _ttsService.initialize(_selectedTtsModel!);
-        if (!mounted) {
-          await _deinitializeAll();
-          return;
-        }
-
-        setState(() {
-          _selectedSpeakerId = 0;
-          _isInitializingTTS = false;
-          _pipelineStatus = "Ready";
-          _isConfigExpanded = false;
-        });
-      } catch (e) {
-        if (!mounted) return;
-        setState(() => _isInitializingTTS = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('TTS Initialization Failed: $e')),
-        );
-        return;
-      }
-    } else {
-      setState(() {
-        _pipelineStatus = "Ready";
-        _isConfigExpanded = false;
-      });
-    }
-
-    if (!mounted) return;
+    final res = await _controller.initializeAllEngines();
+    if (!mounted || res.message.isEmpty) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text(_useTts
-            ? 'All Cascade Translation Engines initialized successfully!'
-            : 'ASR and MT Engines initialized successfully!'),
-        backgroundColor: Colors.green,
+        content: Text(res.message),
+        backgroundColor: res.ok ? Colors.green : null,
       ),
     );
   }
 
-  bool get _isEnginesReady {
-    return _asr.isInitialized &&
-        (_nmtBackend?.isLoaded ?? false) &&
-        (!_useTts || _ttsService.isInitialized);
-  }
-
-  Future<void> _startRecording() async {
-    if (!_isEnginesReady) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please initialize the engines first!')),
-      );
-      return;
-    }
-
-    try {
-      if (await _audioRecorder.hasPermission()) {
-        await _audioPlayer.stop();
-
-        await _asr.reset();
-        if (!mounted) return;
-
-        setState(() {
-          _asrText = _sentences.join(" ");
-          _mtText = "";
-          _currentAsrResult = "";
-          _currentStep = 1; // Step 1: ASR
-          _pipelineStatus = "Listening...";
-
-          _sentenceQueue.clear();
-          _isProcessingQueue = false;
-          _ttsQueue.clear();
-          _isProcessingTtsQueue = false;
-          _isTtsPlaying = false;
-          _playCompleter = null;
-
-          // Reset performance metrics
-          _mtInputTokens = null;
-          _mtEncoderMs = null;
-          _mtDecoderTokens = null;
-          _mtDecoderTokensPerSec = null;
-          _ttsElapsedSec = null;
-          _ttsAudioDurationSec = null;
-          _ttsRtf = null;
-        });
-
-        _sessionAudioChunks.clear();
-        _recordedSampleCount = 0;
-        _hasSavedCurrentSession = false;
-
-        _audioStreamSub = await _asr.startStream(
-          _audioRecorder,
-          _onAsrPoll,
-          onAudioSamples: (samples) {
-            _sessionAudioChunks.add(samples);
-            _recordedSampleCount += samples.length;
-          },
+  Future<void> _onMicTap() async {
+    if (_controller.isRecording) {
+      await _controller.stopRecording();
+    } else {
+      final err = await _controller.startRecording();
+      if (err != null && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(err)),
         );
       }
-    } catch (e) {
-      debugPrint('Cascade ASR Recording Error: $e');
     }
-  }
-
-  /// Process a poll result from the voice_engine pipeline: append finalized
-  /// sentences to the cascade pipeline and update the live ASR display.
-  void _onAsrPoll(VoiceEnginePollResult r) {
-    if (!mounted) return;
-    for (int i = 0; i < r.finalized.length; i++) {
-      final f = r.finalized[i];
-      var text = AsrService.stripLeadingPuncs(f);
-      text = AsrService.formatTextWithCasing(text, _selectedAsrModel?.casing ?? 'mixed');
-      if (text.isNotEmpty) {
-        final segIdx = _cascadeSegments.length;
-        _sentences.add(text);
-        _sentenceIndex += 1;
-
-        double segStart = 0.0;
-        double segEnd = 0.0;
-        if (i < r.segments.length) {
-          segStart = r.segments[i].start;
-          segEnd = r.segments[i].end;
-        }
-        if (segEnd <= segStart) {
-          segEnd = _recordedSampleCount / 16000.0;
-          segStart = (segEnd - 2.0).clamp(0.0, segEnd);
-        }
-
-        _cascadeSegments.add(_CascadeSegment(
-          asr: text,
-          start: segStart,
-          end: segEnd,
-        ));
-        _addSentenceToPipeline(text, segIdx);
-      }
-    }
-
-    setState(() {
-      final partialText = (r.speaking && r.partial.isNotEmpty)
-          ? AsrService.formatTextWithCasing(r.partial, _selectedAsrModel?.casing ?? 'mixed')
-          : "";
-      _currentAsrResult = r.speaking
-          ? (r.partial.isEmpty ? "Speaking..." : partialText)
-          : "";
-      _asrText = (_sentences.join(" ") + " " + partialText).trim();
-    });
-  }
-
-  Future<void> _stopRecording() async {
-    try {
-      await _audioRecorder.stop();
-      await _audioStreamSub?.cancel();
-      _audioStreamSub = null;
-
-      // Flush the VAD tail and drain any remaining finalized segments.
-      if (_asr.isInitialized) {
-        final r = await _asr.flushAndPoll();
-        for (int i = 0; i < r.finalized.length; i++) {
-          final f = r.finalized[i];
-          var text = AsrService.stripLeadingPuncs(f);
-          text = AsrService.formatTextWithCasing(text, _selectedAsrModel?.casing ?? 'mixed');
-          if (text.isNotEmpty) {
-            final segIdx = _cascadeSegments.length;
-            _sentences.add(text);
-            _sentenceIndex += 1;
-
-            double segStart = 0.0;
-            double segEnd = 0.0;
-            if (i < r.segments.length) {
-              segStart = r.segments[i].start;
-              segEnd = r.segments[i].end;
-            }
-            if (segEnd <= segStart) {
-              segEnd = _recordedSampleCount / 16000.0;
-              segStart = (segEnd - 2.0).clamp(0.0, segEnd);
-            }
-
-            _cascadeSegments.add(_CascadeSegment(
-              asr: text,
-              start: segStart,
-              end: segEnd,
-            ));
-            _addSentenceToPipeline(text, segIdx);
-          }
-        }
-      }
-
-      _currentAsrResult = "";
-      final fullText = _sentences.join(" ").trim();
-
-      if (!mounted) return;
-      setState(() {
-        _asrText = fullText;
-        _isRecording = false;
-      });
-
-      if (fullText.isEmpty && _sentenceQueue.isEmpty && !_isProcessingQueue) {
-        setState(() {
-          _currentStep = 0;
-          _pipelineStatus = "No Speech Detected";
-        });
-      }
-
-      if (!_isProcessingQueue) {
-        _checkAndSaveHistory();
-      }
-    } catch (e) {
-      debugPrint('Cascade Stop Recording Error: $e');
-    }
-  }
-
-  void _addSentenceToPipeline(String sentence, int segmentIndex) {
-    _sentenceQueue.add({'text': sentence, 'index': segmentIndex});
-    _processQueue();
-  }
-
-  Future<void> _processQueue() async {
-    if (_isProcessingQueue) return;
-    _isProcessingQueue = true;
-
-    while (_sentenceQueue.isNotEmpty) {
-      if (!mounted) break;
-      final entry = _sentenceQueue.removeAt(0);
-      final sentence = entry['text'] as String;
-      final segIdx = entry['index'] as int;
-
-      setState(() {
-        _currentTranslatingIndex = segIdx;
-        _pipelineStatus = "Translating sentence...";
-      });
-
-      String translatedText = "";
-      try {
-        final backend = _nmtBackend;
-        if (backend == null) break;
-        final Stream<String> translationStream = backend.translateStream(sentence);
-
-        await for (final partial in translationStream) {
-          if (!mounted) break;
-          translatedText = partial;
-          setState(() {
-            _mtText = partial;
-            if (segIdx < _cascadeSegments.length) {
-              _cascadeSegments[segIdx].mt = partial;
-            }
-          });
-        }
-        if (!mounted) break;
-
-        final timing = backend.lastStreamTiming;
-        if (timing != null) {
-          setState(() {
-            _mtInputTokens = timing.inputTokens;
-            _mtEncoderMs = timing.encoderMs;
-            _mtDecoderTokens = timing.decoderTokens;
-            _mtDecoderTokensPerSec = timing.decoderTokensPerSecond >= 0 ? timing.decoderTokensPerSecond : null;
-          });
-        }
-      } catch (e) {
-        if (!mounted) break;
-        setState(() {
-          _mtText = "Translation error: $e";
-          if (segIdx < _cascadeSegments.length) {
-            _cascadeSegments[segIdx].mt = "[Error] $e";
-          }
-        });
-        continue;
-      }
-
-      final finalizedTranslation = translatedText.trim();
-      if (finalizedTranslation.isEmpty) continue;
-
-      // Finalize segment MT
-      if (mounted && segIdx < _cascadeSegments.length) {
-        setState(() {
-          _cascadeSegments[segIdx].mt = finalizedTranslation;
-        });
-      }
-
-      // Enqueue to independent TTS queue (non-blocking)
-      if (_useTts && mounted) {
-        _ttsQueue.add(finalizedTranslation);
-        _processTtsQueue(); // fire-and-forget
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _isProcessingQueue = false;
-        _currentTranslatingIndex = -1;
-      });
-    } else {
-      _isProcessingQueue = false;
-      _currentTranslatingIndex = -1;
-    }
-
-    _checkAndSaveHistory();
-  }
-
-  /// Independent TTS playback queue - runs concurrently with ASR/MT.
-  Future<void> _processTtsQueue() async {
-    if (_isProcessingTtsQueue) return;
-    _isProcessingTtsQueue = true;
-
-    while (_ttsQueue.isNotEmpty) {
-      if (!mounted) break;
-      final text = _ttsQueue.removeAt(0);
-
-      setState(() {
-        _pipelineStatus = "Synthesizing speech...";
-      });
-
-      try {
-        if (!_ttsService.isInitialized) continue;
-
-        final result = await _ttsService.synthesize(
-          text: text,
-          model: _selectedTtsModel!,
-          speakerId: _selectedSpeakerId,
-          speed: _ttsSpeed,
-          prefix: 'tts-cascade',
-          suffix: '-sid-$_selectedSpeakerId-speed-${_ttsSpeed.toStringAsFixed(1)}',
-        );
-        if (!mounted) break;
-
-        setState(() {
-          _ttsElapsedSec = result.elapsedSec;
-          _ttsAudioDurationSec = result.audioDurationSec;
-          _ttsRtf = result.rtf;
-          _pipelineStatus = "Speaking translation...";
-          _isTtsPlaying = true;
-        });
-
-        _playCompleter = Completer<void>();
-        await _audioPlayer.play(DeviceFileSource(result.wavPath));
-        await _playCompleter?.future;
-
-        if (mounted) {
-          setState(() {
-            _isTtsPlaying = false;
-          });
-        } else {
-          _isTtsPlaying = false;
-        }
-      } catch (e) {
-        if (mounted) {
-          setState(() {
-            _pipelineStatus = "TTS error: $e";
-            _isTtsPlaying = false;
-          });
-        } else {
-          _isTtsPlaying = false;
-        }
-      }
-    }
-
-    if (mounted) {
-      setState(() {
-        _isProcessingTtsQueue = false;
-        _isTtsPlaying = false;
-        if (!_isRecording && !_isProcessingQueue) {
-          _pipelineStatus = "Ready";
-        }
-      });
-    } else {
-      _isProcessingTtsQueue = false;
-      _isTtsPlaying = false;
-    }
-  }
-
-  /// Stop all TTS playback and clear the queue.
-  Future<void> _stopTts() async {
-    _ttsQueue.clear();
-    await _audioPlayer.stop();
-    if (_playCompleter != null && !_playCompleter!.isCompleted) {
-      _playCompleter!.complete();
-    }
-    _playCompleter = null;
-    if (!mounted) return;
-    setState(() {
-      _isProcessingTtsQueue = false;
-      _isTtsPlaying = false;
-      _pipelineStatus = _isRecording ? "Listening..." : "Ready";
-    });
-  }
-
-  Future<void> _runTts(String text) async {
-    if (!_ttsService.isInitialized) {
-      setState(() {
-        _currentStep = 0;
-        _pipelineStatus = "TTS engine not initialized.";
-      });
-      return;
-    }
-
-    setState(() {
-      _currentStep = 3; // Step 3: TTS / Playback
-      _pipelineStatus = "Synthesizing translation...";
-    });
-
-    try {
-      final result = await _ttsService.synthesize(
-        text: text,
-        model: _selectedTtsModel!,
-        speakerId: _selectedSpeakerId,
-        speed: _ttsSpeed,
-        prefix: 'tts-cascade',
-        suffix: '-sid-$_selectedSpeakerId-speed-${_ttsSpeed.toStringAsFixed(1)}',
-      );
-      if (!mounted) return;
-
-      setState(() {
-        _ttsElapsedSec = result.elapsedSec;
-        _ttsAudioDurationSec = result.audioDurationSec;
-        _ttsRtf = result.rtf;
-        _pipelineStatus = "Speaking translation...";
-      });
-
-      await _audioPlayer.play(DeviceFileSource(result.wavPath));
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _currentStep = 0;
-        _pipelineStatus = "TTS Synthesis Error: $e";
-      });
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('TTS synthesis failed: $e')),
-      );
-    }
-  }
-
-  Float32List _buildVadAudioSamples() {
-    int totalMicSamples = 0;
-    for (final chunk in _sessionAudioChunks) {
-      totalMicSamples += chunk.length;
-    }
-    if (totalMicSamples == 0 || _cascadeSegments.isEmpty) {
-      return Float32List(1600);
-    }
-
-    final allMicSamples = Float32List(totalMicSamples);
-    int offset = 0;
-    for (final chunk in _sessionAudioChunks) {
-      allMicSamples.setAll(offset, chunk);
-      offset += chunk.length;
-    }
-
-    double maxEnd = 0.0;
-    for (final seg in _cascadeSegments) {
-      if (seg.end > maxEnd) maxEnd = seg.end;
-    }
-    if (maxEnd <= 0.0) {
-      maxEnd = totalMicSamples / 16000.0;
-    }
-
-    final int totalVadSamples = (maxEnd * 16000).ceil();
-    final vadSamples = Float32List(totalVadSamples);
-
-    for (final seg in _cascadeSegments) {
-      final int startIdx = (seg.start * 16000).floor().clamp(0, totalMicSamples);
-      final int endIdx = (seg.end * 16000).ceil().clamp(startIdx, totalMicSamples);
-
-      if (endIdx > startIdx) {
-        final int targetStart = (seg.start * 16000).floor().clamp(0, vadSamples.length);
-        final int lengthToCopy = (endIdx - startIdx).clamp(0, vadSamples.length - targetStart);
-
-        for (int i = 0; i < lengthToCopy; i++) {
-          vadSamples[targetStart + i] = allMicSamples[startIdx + i];
-        }
-      }
-    }
-
-    return vadSamples;
-  }
-
-  Future<void> _checkAndSaveHistory() async {
-    if (_hasSavedCurrentSession) return;
-    if (_isRecording) return;
-    if (_isProcessingQueue) return;
-    if (_cascadeSegments.isEmpty) return;
-
-    _hasSavedCurrentSession = true;
-    try {
-      final id = CascadeHistoryStore.newId();
-      final vadSamples = _buildVadAudioSamples();
-      final audioPath = await CascadeHistoryStore.saveVadAudioWav(
-        id: id,
-        samples: vadSamples,
-      );
-
-      final subtitles = <SubtitleSegment>[];
-      for (int i = 0; i < _cascadeSegments.length; i++) {
-        final seg = _cascadeSegments[i];
-        subtitles.add(SubtitleSegment(
-          index: i + 1,
-          start: seg.start,
-          end: seg.end > seg.start ? seg.end : seg.start + 1.0,
-          originalText: seg.asr,
-          translatedText: seg.mt,
-        ));
-      }
-
-      final double totalDuration = subtitles.isNotEmpty ? subtitles.last.end : 0.0;
-      final now = DateTime.now();
-
-      final session = AudioFileHistorySession(
-        id: id,
-        createdAt: now,
-        updatedAt: now,
-        fileName: '级联翻译_${_formatSessionTime(now)}',
-        sourceLang: _selectedSourceLang,
-        targetLang: _selectedTargetLang,
-        duration: totalDuration,
-        audioPath: audioPath,
-        subtitles: subtitles,
-      );
-
-      await CascadeHistoryStore.save(session);
-      debugPrint('Cascade translation history saved: $id');
-    } catch (e) {
-      debugPrint('Failed to save cascade translation history: $e');
-    }
-  }
-
-  String _formatSessionTime(DateTime dt) {
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${dt.year}${two(dt.month)}${two(dt.day)}_${two(dt.hour)}${two(dt.minute)}${two(dt.second)}';
   }
 
   void _openHistory() {
-    _audioPlayer.stop();
+    _controller.stopPlaybackForHistory();
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -955,50 +74,6 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     );
   }
 
-  void _clearConversation() {
-    _audioPlayer.stop();
-    setState(() {
-      _sentences = [];
-      _currentAsrResult = "";
-      _sentenceIndex = 0;
-      _asrText = "";
-      _mtText = "";
-      _cascadeSegments.clear();
-      _currentTranslatingIndex = -1;
-      _sentenceQueue.clear();
-      _isProcessingQueue = false;
-      _ttsQueue.clear();
-      _isProcessingTtsQueue = false;
-      _isTtsPlaying = false;
-      if (_playCompleter != null && !_playCompleter!.isCompleted) {
-        _playCompleter!.complete();
-      }
-      _playCompleter = null;
-      _mtInputTokens = null;
-      _mtEncoderMs = null;
-      _mtDecoderTokens = null;
-      _mtDecoderTokensPerSec = null;
-      _ttsElapsedSec = null;
-      _ttsAudioDurationSec = null;
-      _ttsRtf = null;
-    });
-  }
-  void _swapLanguages() {
-    setState(() {
-      final temp = _selectedSourceLang;
-      _selectedSourceLang = _selectedTargetLang;
-      _selectedTargetLang = temp;
-      _updateSelectedModels();
-    });
-    _deinitializeAsr();
-    _deinitializeTts();
-    if (_mtMode == 'llm') {
-      _applyLlmLanguages();
-    } else {
-      _deinitializeMt();
-    }
-  }
-
   void _openModelManagement(String type) {
     showModalBottomSheet(
       context: context,
@@ -1007,7 +82,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       builder: (context) => ModelManagementSheet(
         initialType: type,
         onModelsChanged: () {
-          _loadModels();
+          _controller.loadModels();
         },
       ),
     );
@@ -1015,110 +90,104 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final showPerfMetrics = widget.showPerfMetrics || MyHomePage.showPerfMetricsNotifier.value;
+    final showPerfMetrics =
+        widget.showPerfMetrics || MyHomePage.showPerfMetricsNotifier.value;
 
-    // Filtered lists for display in configuration dropdowns
-    final filteredAsrModels = _allAsrModels.where((m) => m.languages.contains(_selectedSourceLang)).toList();
-    
-    final targetPair = '$_selectedSourceLang-$_selectedTargetLang';
-    final filteredNmtModels = _allNmtModels.where((m) => m.language == targetPair).toList();
-    final filteredLlmModels = _allLlmModels; // LLM models support all pairs
-    
-    final filteredTtsModels = _allTtsModels.where((m) => m.languages.contains(_selectedTargetLang)).toList();
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, _) {
+        return Scaffold(
+          backgroundColor: const Color(0xFFF1F3F9),
+          body: SafeArea(
+            child: Column(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    padding: const EdgeInsets.all(16.0),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _buildTitleCard(),
+                        const SizedBox(height: 16),
+                        _buildStepVisualizer(),
+                        const SizedBox(height: 16),
+                        _buildModelConfigurationCard(),
+                        const SizedBox(height: 16),
+                        _buildResultsCard(showPerfMetrics),
+                        const SizedBox(height: 24),
+                      ],
+                    ),
+                  ),
+                ),
+                _buildMicControlPanel(),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
 
-    return Scaffold(
-      backgroundColor: const Color(0xFFF1F3F9),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                physics: const BouncingScrollPhysics(),
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
+  Widget _buildTitleCard() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF1E3C72), Color(0xFF2A5298)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF1E3C72).withOpacity(0.3),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    // --- Title Card ---
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [Color(0xFF1E3C72), Color(0xFF2A5298)],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
+                    const Icon(Icons.layers_rounded,
+                        size: 24, color: Colors.white),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: ResponsiveBilingualText(
+                        english: 'Cascade Voice Translation',
+                        chinese: '级联式翻译',
+                        style: const TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
                         ),
-                        borderRadius: BorderRadius.circular(20),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFF1E3C72).withOpacity(0.3),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    const Icon(Icons.layers_rounded, size: 24, color: Colors.white),
-                                    const SizedBox(width: 8),
-                                    Flexible(
-                                      child: ResponsiveBilingualText(
-                                        english: 'Cascade Voice Translation',
-                                        chinese: '级联式翻译',
-                                        style: const TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.bold,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                const SizedBox(height: 4),
-                                const Text(
-                                  'End-to-end voice translation (ASR -> MT -> TTS)',
-                                  style: TextStyle(fontSize: 11, color: Colors.white70),
-                                  overflow: TextOverflow.ellipsis,
-                                  maxLines: 1,
-                                ),
-                              ],
-                            ),
-                          ),
-                          IconButton(
-                            onPressed: _openHistory,
-                            icon: const Icon(Icons.history_rounded, color: Colors.white, size: 24),
-                            tooltip: 'History',
-                          ),
-                        ],
                       ),
                     ),
-                    const SizedBox(height: 16),
-
-                    // --- Step Visualization Bar ---
-                    _buildStepVisualizer(),
-                    const SizedBox(height: 16),
-
-                    // --- Model Management & Initialization Card ---
-                    _buildModelConfigurationCard(filteredAsrModels, filteredNmtModels, filteredLlmModels, filteredTtsModels),
-                    const SizedBox(height: 16),
-
-                    // --- Pipeline Result Screen Card ---
-                    _buildResultsCard(showPerfMetrics),
-                    const SizedBox(height: 24),
                   ],
                 ),
-              ),
+                const SizedBox(height: 4),
+                const Text(
+                  'End-to-end voice translation (ASR -> MT -> TTS)',
+                  style: TextStyle(fontSize: 11, color: Colors.white70),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                ),
+              ],
             ),
-
-            // --- Floating Mic Control Panel ---
-            _buildMicControlPanel(),
-          ],
-        ),
+          ),
+          IconButton(
+            onPressed: _openHistory,
+            icon:
+                const Icon(Icons.history_rounded, color: Colors.white, size: 24),
+            tooltip: 'History',
+          ),
+        ],
       ),
     );
   }
@@ -1127,7 +196,8 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     final steps = [
       {'icon': Icons.mic_rounded, 'label': 'Speech'},
       {'icon': Icons.translate_rounded, 'label': 'Translate'},
-      if (_useTts) {'icon': Icons.volume_up_rounded, 'label': 'Speech Out'},
+      if (_controller.useTts)
+        {'icon': Icons.volume_up_rounded, 'label': 'Speech Out'},
     ];
 
     return Container(
@@ -1148,17 +218,18 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         children: List.generate(steps.length * 2 - 1, (index) {
           if (index.isOdd) {
             final stepIdx = index ~/ 2;
-            final isPassed = _currentStep > stepIdx + 1;
+            final isPassed = _controller.currentStep > stepIdx + 1;
             return Expanded(
               child: Container(
                 height: 3,
-                color: isPassed ? const Color(0xFF1E3C72) : Colors.grey.shade300,
+                color:
+                    isPassed ? const Color(0xFF1E3C72) : Colors.grey.shade300,
               ),
             );
           } else {
             final stepIdx = index ~/ 2;
-            final isActive = _currentStep == stepIdx + 1;
-            final isPassed = _currentStep > stepIdx + 1;
+            final isActive = _controller.currentStep == stepIdx + 1;
+            final isPassed = _controller.currentStep > stepIdx + 1;
 
             Color bgColor = Colors.grey.shade100;
             Color iconColor = Colors.grey.shade400;
@@ -1204,8 +275,12 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                   steps[stepIdx]['label'] as String,
                   style: TextStyle(
                     fontSize: 11,
-                    fontWeight: isActive || isPassed ? FontWeight.bold : FontWeight.normal,
-                    color: isActive || isPassed ? const Color(0xFF1E3C72) : Colors.grey,
+                    fontWeight: isActive || isPassed
+                        ? FontWeight.bold
+                        : FontWeight.normal,
+                    color: isActive || isPassed
+                        ? const Color(0xFF1E3C72)
+                        : Colors.grey,
                   ),
                 )
               ],
@@ -1230,12 +305,16 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Source Language', style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
+                const Text('Source Language',
+                    style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey,
+                        fontWeight: FontWeight.bold)),
                 const SizedBox(height: 4),
                 _buildLanguageDropdown(
-                  value: _selectedSourceLang,
+                  value: _controller.selectedSourceLang,
                   onChanged: (val) {
-                    if (val != null) _onSourceLanguageChanged(val);
+                    if (val != null) _controller.setSourceLanguage(val);
                   },
                 ),
               ],
@@ -1244,14 +323,15 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8),
             child: IconButton(
-              onPressed: _swapLanguages,
+              onPressed: _controller.swapLanguages,
               icon: Container(
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
                   color: const Color(0xFF1E3C72).withOpacity(0.08),
                   shape: BoxShape.circle,
                 ),
-                child: const Icon(Icons.swap_horiz_rounded, color: Color(0xFF1E3C72), size: 20),
+                child: const Icon(Icons.swap_horiz_rounded,
+                    color: Color(0xFF1E3C72), size: 20),
               ),
             ),
           ),
@@ -1259,12 +339,16 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Target Language', style: TextStyle(fontSize: 11, color: Colors.grey, fontWeight: FontWeight.bold)),
+                const Text('Target Language',
+                    style: TextStyle(
+                        fontSize: 11,
+                        color: Colors.grey,
+                        fontWeight: FontWeight.bold)),
                 const SizedBox(height: 4),
                 _buildLanguageDropdown(
-                  value: _selectedTargetLang,
+                  value: _controller.selectedTargetLang,
                   onChanged: (val) {
-                    if (val != null) _onTargetLanguageChanged(val);
+                    if (val != null) _controller.setTargetLanguage(val);
                   },
                 ),
               ],
@@ -1290,13 +374,17 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         child: DropdownButton<String>(
           value: value,
           isExpanded: true,
-          icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.grey, size: 18),
+          icon: const Icon(Icons.keyboard_arrow_down_rounded,
+              color: Colors.grey, size: 18),
           items: LanguageManager.languages.map((lang) {
             return DropdownMenuItem<String>(
               value: lang,
               child: Text(
                 lang,
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF2D3748)),
+                style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF2D3748)),
               ),
             );
           }).toList(),
@@ -1306,13 +394,14 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     );
   }
 
-  Widget _buildModelConfigurationCard(
-    List<ModelInfo> filteredAsrs,
-    List<ModelInfo> filteredNmts,
-    List<ModelInfo> filteredLlms,
-    List<ModelInfo> filteredTtss,
-  ) {
-    final targetPair = '$_selectedSourceLang-$_selectedTargetLang';
+  Widget _buildModelConfigurationCard() {
+    final filteredAsrs = _controller.filteredAsrModels;
+    final filteredNmts = _controller.filteredNmtModels;
+    final filteredLlms = _controller.filteredLlmModels;
+    final filteredTtss = _controller.filteredTtsModels;
+    final targetPair =
+        '${_controller.selectedSourceLang}-${_controller.selectedTargetLang}';
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -1330,24 +419,24 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: () {
-              setState(() {
-                _isConfigExpanded = !_isConfigExpanded;
-              });
-            },
+            onTap: _controller.toggleConfigExpanded,
             child: Padding(
               padding: const EdgeInsets.all(16.0),
               child: Row(
                 children: [
-                  const Icon(Icons.settings_outlined, size: 20, color: Color(0xFF1E3C72)),
+                  const Icon(Icons.settings_outlined,
+                      size: 20, color: Color(0xFF1E3C72)),
                   const SizedBox(width: 8),
                   const Text(
                     'Engine Model Settings',
-                    style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                    style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.bold,
+                        color: Color(0xFF2D3748)),
                   ),
                   const SizedBox(width: 6),
                   Icon(
-                    _isConfigExpanded
+                    _controller.isConfigExpanded
                         ? Icons.keyboard_arrow_up_rounded
                         : Icons.keyboard_arrow_down_rounded,
                     color: Colors.grey.shade600,
@@ -1359,7 +448,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
               ),
             ),
           ),
-          if (_isConfigExpanded) ...[
+          if (_controller.isConfigExpanded) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Column(
@@ -1369,26 +458,22 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                   const SizedBox(height: 12),
                   _buildLanguageInnerCard(),
                   const SizedBox(height: 16),
-
-                  // --- ASR Model Dropdown ---
-                  _buildDropdownLabel("1. Speech Recognition Model (ASR)", 'asr'),
+                  _buildDropdownLabel('1. Speech Recognition Model (ASR)', 'asr'),
                   const SizedBox(height: 6),
                   _buildModelDropdown<ModelInfo>(
-                    value: _selectedAsrModel,
+                    value: _controller.selectedAsrModel,
                     items: filteredAsrs,
                     hintText: 'Select ASR Model',
-                    onChanged: (val) {
-                      setState(() {
-                        _selectedAsrModel = val;
-                        _deinitializeAsr();
-                      });
-                    },
-                    displayString: (model) => "${model.name} (${model.isStreaming ? 'Streaming' : 'Offline'})",
+                    onChanged: _controller.setAsrModel,
+                    displayString: (model) =>
+                        "${model.name} (${model.isStreaming ? 'Streaming' : 'Offline'})",
                   ),
                   const SizedBox(height: 16),
-
-                  // --- MT Mode Selector ---
-                  const Text('2. Translation (MT) Method', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey)),
+                  const Text('2. Translation (MT) Method',
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.grey)),
                   const SizedBox(height: 8),
                   Row(
                     children: [
@@ -1410,48 +495,39 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-
-                  // --- MT Model Dropdown ---
                   _buildDropdownLabel(
-                    _mtMode == 'llm' ? "Translation Model (LLM)" : "Translation Model (Opus MT)",
-                    _mtMode == 'llm' ? 'llm' : 'nmt',
+                    _controller.mtMode == 'llm'
+                        ? 'Translation Model (LLM)'
+                        : 'Translation Model (Opus MT)',
+                    _controller.mtMode == 'llm' ? 'llm' : 'nmt',
                   ),
                   const SizedBox(height: 6),
-                  _mtMode == 'llm'
+                  _controller.mtMode == 'llm'
                       ? _buildModelDropdown<ModelInfo>(
-                          value: _selectedLlmModel,
+                          value: _controller.selectedLlmModel,
                           items: filteredLlms,
                           hintText: 'Select LLM Model',
-                          onChanged: (val) {
-                            setState(() {
-                              _selectedLlmModel = val;
-                              _deinitializeMt();
-                            });
-                          },
+                          onChanged: _controller.setLlmModel,
                           displayString: (model) => model.name,
                         )
                       : _buildModelDropdown<ModelInfo>(
-                          value: _selectedNmtModel,
+                          value: _controller.selectedNmtModel,
                           items: filteredNmts,
                           hintText: 'No Marian Model for $targetPair',
-                          onChanged: (val) {
-                            setState(() {
-                              _selectedNmtModel = val;
-                              _deinitializeMt();
-                            });
-                          },
+                          onChanged: _controller.setNmtModel,
                           displayString: (model) => model.name,
                         ),
                   const SizedBox(height: 16),
-
-                  // --- TTS Enabled Toggle ---
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Expanded(
                         child: Text(
-                          "3. Speech Synthesis (TTS)",
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
+                          '3. Speech Synthesis (TTS)',
+                          style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: Colors.grey),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1461,48 +537,36 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
-                            _useTts ? "Enabled" : "Disabled",
-                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Color(0xFF2D3748)),
+                            _controller.useTts ? 'Enabled' : 'Disabled',
+                            style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF2D3748)),
                           ),
                           const SizedBox(width: 4),
                           Switch(
-                            value: _useTts,
+                            value: _controller.useTts,
                             activeColor: const Color(0xFF1E3C72),
-                            onChanged: (val) {
-                              setState(() {
-                                _useTts = val;
-                                if (!val) {
-                                  _deinitializeTts();
-                                }
-                                _updateSelectedModels();
-                              });
-                            },
+                            onChanged: _controller.setUseTts,
                           ),
                         ],
                       ),
                     ],
                   ),
                   const SizedBox(height: 6),
-
-                  if (_useTts) ...[
-                    // --- TTS Model Dropdown ---
-                    _buildDropdownLabel("Select TTS Model", 'tts'),
+                  if (_controller.useTts) ...[
+                    _buildDropdownLabel('Select TTS Model', 'tts'),
                     const SizedBox(height: 6),
                     _buildModelDropdown<ModelInfo>(
-                      value: _selectedTtsModel,
+                      value: _controller.selectedTtsModel,
                       items: filteredTtss,
                       hintText: 'Select TTS Model',
-                      onChanged: (val) {
-                        setState(() {
-                          _selectedTtsModel = val;
-                          _deinitializeTts();
-                        });
-                      },
-                      displayString: (model) => "${model.name} (${model.ttsEngineType})",
+                      onChanged: _controller.setTtsModel,
+                      displayString: (model) =>
+                          '${model.name} (${model.ttsEngineType})',
                     ),
-
-                    // --- TTS Speaker & Speed Settings ---
-                    if (_ttsService.isInitialized && _ttsService.maxSpeakerId > 0) ...[
+                    if (_controller.isTtsInitialized &&
+                        _controller.maxTtsSpeakerId > 0) ...[
                       const SizedBox(height: 16),
                       Row(
                         children: [
@@ -1510,20 +574,27 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                const Text('TTS Speaker ID', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold)),
+                                const Text('TTS Speaker ID',
+                                    style: TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey,
+                                        fontWeight: FontWeight.bold)),
                                 const SizedBox(height: 6),
                                 Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 12, vertical: 4),
                                   decoration: BoxDecoration(
                                     color: Colors.grey.shade50,
                                     borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(color: Colors.grey.shade200),
+                                    border:
+                                        Border.all(color: Colors.grey.shade200),
                                   ),
                                   child: DropdownButtonHideUnderline(
                                     child: DropdownButton<int>(
-                                      value: _selectedSpeakerId,
+                                      value: _controller.selectedSpeakerId,
                                       isExpanded: true,
-                                      items: List.generate(_ttsService.maxSpeakerId + 1, (i) {
+                                      items: List.generate(
+                                          _controller.maxTtsSpeakerId + 1, (i) {
                                         return DropdownMenuItem<int>(
                                           value: i,
                                           child: Text('Speaker #$i'),
@@ -1531,9 +602,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                                       }),
                                       onChanged: (val) {
                                         if (val != null) {
-                                          setState(() {
-                                            _selectedSpeakerId = val;
-                                          });
+                                          _controller.setSpeakerId(val);
                                         }
                                       },
                                     ),
@@ -1547,19 +616,21 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text('Speed: ${_ttsSpeed.toStringAsFixed(1)}x', style: const TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold)),
+                                Text(
+                                    'Speed: ${_controller.ttsSpeed.toStringAsFixed(1)}x',
+                                    style: const TextStyle(
+                                        fontSize: 12,
+                                        color: Colors.grey,
+                                        fontWeight: FontWeight.bold)),
                                 Slider(
-                                  value: _ttsSpeed,
+                                  value: _controller.ttsSpeed,
                                   min: 0.5,
                                   max: 2.0,
                                   divisions: 15,
-                                  label: '${_ttsSpeed.toStringAsFixed(1)}x',
+                                  label:
+                                      '${_controller.ttsSpeed.toStringAsFixed(1)}x',
                                   activeColor: const Color(0xFF1E3C72),
-                                  onChanged: (val) {
-                                    setState(() {
-                                      _ttsSpeed = val;
-                                    });
-                                  },
+                                  onChanged: _controller.setTtsSpeed,
                                 ),
                               ],
                             ),
@@ -1568,22 +639,19 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                       ),
                     ],
                   ],
-
                   const SizedBox(height: 20),
-
-                  // --- Initialize Button ---
                   ElevatedButton.icon(
-                    onPressed: _loadingModels
-                        ? null
-                        : () {
-                            _initializeAllEngines();
-                          },
+                    onPressed:
+                        _controller.loadingModels ? null : _initializeAllEngines,
                     icon: const Icon(Icons.flash_on_rounded, color: Colors.white),
-                    label: const Text('Initialize Selected Engines', style: TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
+                    label: const Text('Initialize Selected Engines',
+                        style: TextStyle(
+                            fontWeight: FontWeight.bold, color: Colors.white)),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF1E3C72),
                       padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12)),
                       elevation: 2,
                     ),
                   ),
@@ -1597,7 +665,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
   }
 
   Widget _buildSetupIndicator() {
-    if (_asr.isInitialized && (_nmtBackend?.isLoaded ?? false) && _ttsService.isInitialized) {
+    if (_controller.isAllThreeReady) {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
         decoration: BoxDecoration(
@@ -1608,9 +676,14 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         child: const Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.check_circle_outline_rounded, size: 12, color: Colors.green),
+            Icon(Icons.check_circle_outline_rounded,
+                size: 12, color: Colors.green),
             SizedBox(width: 4),
-            Text('Ready', style: TextStyle(fontSize: 10, color: Colors.green, fontWeight: FontWeight.bold)),
+            Text('Ready',
+                style: TextStyle(
+                    fontSize: 10,
+                    color: Colors.green,
+                    fontWeight: FontWeight.bold)),
           ],
         ),
       );
@@ -1627,7 +700,11 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           children: [
             Icon(Icons.warning_amber_rounded, size: 12, color: Colors.amber),
             SizedBox(width: 4),
-            Text('Not Setup', style: TextStyle(fontSize: 10, color: Colors.amber, fontWeight: FontWeight.bold)),
+            Text('Not Setup',
+                style: TextStyle(
+                    fontSize: 10,
+                    color: Colors.amber,
+                    fontWeight: FontWeight.bold)),
           ],
         ),
       );
@@ -1641,7 +718,8 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         Expanded(
           child: Text(
             label,
-            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
+            style: const TextStyle(
+                fontSize: 12, fontWeight: FontWeight.bold, color: Colors.grey),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
@@ -1651,7 +729,11 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
           onTap: () => _openModelManagement(modelType),
           child: Text(
             'Manage Models',
-            style: TextStyle(fontSize: 11, color: Colors.blue.shade700, fontWeight: FontWeight.w600, decoration: TextDecoration.underline),
+            style: TextStyle(
+                fontSize: 11,
+                color: Colors.blue.shade700,
+                fontWeight: FontWeight.w600,
+                decoration: TextDecoration.underline),
           ),
         ),
       ],
@@ -1676,14 +758,19 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         child: DropdownButton<T>(
           value: value,
           isExpanded: true,
-          hint: Text(hintText, style: const TextStyle(fontSize: 13, color: Colors.grey)),
-          icon: const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.grey),
+          hint: Text(hintText,
+              style: const TextStyle(fontSize: 13, color: Colors.grey)),
+          icon:
+              const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.grey),
           items: items.map((item) {
             return DropdownMenuItem<T>(
               value: item,
               child: Text(
                 displayString(item),
-                style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: Color(0xFF2D3748)),
+                style: const TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF2D3748)),
                 overflow: TextOverflow.ellipsis,
               ),
             );
@@ -1699,22 +786,19 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     required String value,
     required IconData icon,
   }) {
-    final isSelected = _mtMode == value;
+    final isSelected = _controller.mtMode == value;
     return GestureDetector(
-      onTap: () {
-        setState(() {
-          _mtMode = value;
-          _updateSelectedModels();
-          _deinitializeMt();
-        });
-      },
+      onTap: () => _controller.setMtMode(value),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
         padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
         decoration: BoxDecoration(
           color: isSelected ? const Color(0xFF1E3C72) : Colors.grey.shade50,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: isSelected ? const Color(0xFF1E3C72) : Colors.grey.shade300),
+          border: Border.all(
+              color: isSelected
+                  ? const Color(0xFF1E3C72)
+                  : Colors.grey.shade300),
           boxShadow: isSelected
               ? [
                   BoxShadow(
@@ -1728,7 +812,9 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         child: Row(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 16, color: isSelected ? Colors.white : Colors.grey.shade600),
+            Icon(icon,
+                size: 16,
+                color: isSelected ? Colors.white : Colors.grey.shade600),
             const SizedBox(width: 6),
             Flexible(
               child: FittedBox(
@@ -1749,13 +835,15 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     );
   }
 
-  /// Build speech bubble list for single-side dialogue style (all aligned on the same side).
   List<Widget> _buildCascadeBubbles() {
     final widgets = <Widget>[];
+    final segments = _controller.cascadeSegments;
 
-    for (int i = 0; i < _cascadeSegments.length; i++) {
-      final seg = _cascadeSegments[i];
-      final bool isTranslating = (i == _currentTranslatingIndex && _currentStep == 2);
+    for (int i = 0; i < segments.length; i++) {
+      final seg = segments[i];
+      final bool isTranslating =
+          (i == _controller.currentTranslatingIndex &&
+              _controller.currentStep == 2);
       widgets.add(_buildCascadeBubbleWidget(
         asr: seg.asr,
         mt: seg.mt,
@@ -1764,10 +852,9 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       ));
     }
 
-    // Append the currently-being-recognized partial ASR text
-    if (_currentAsrResult.isNotEmpty) {
+    if (_controller.currentAsrResult.isNotEmpty) {
       widgets.add(_buildCascadeBubbleWidget(
-        asr: '$_currentAsrResult ▍',
+        asr: '${_controller.currentAsrResult} ▍',
         mt: '',
         isLive: true,
         isTranslating: false,
@@ -1783,7 +870,6 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     required bool isLive,
     required bool isTranslating,
   }) {
-    // Single side dialogue style (light blue/indigo theme matching Cascade Translation)
     const bg = Color(0xFFE8EEF7);
     const border = Color(0xFFC5D4EA);
 
@@ -1812,7 +898,6 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // ASR text (Source Language)
                 Text(
                   asr.isEmpty ? '...' : asr,
                   style: TextStyle(
@@ -1823,7 +908,6 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                     fontStyle: isLive ? FontStyle.italic : FontStyle.normal,
                   ),
                 ),
-                // MT text (Target Language)
                 if (mt.isNotEmpty || isTranslating) ...[
                   const SizedBox(height: 8),
                   Container(
@@ -1841,7 +925,8 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                         height: 1.35,
                         color: const Color(0xFF1E3C72),
                         fontWeight: FontWeight.w400,
-                        fontStyle: isTranslating ? FontStyle.italic : FontStyle.normal,
+                        fontStyle:
+                            isTranslating ? FontStyle.italic : FontStyle.normal,
                       ),
                     ),
                   ),
@@ -1855,6 +940,10 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
   }
 
   Widget _buildResultsCard(bool showPerfMetrics) {
+    final segments = _controller.cascadeSegments;
+    final hasAnyText =
+        segments.isNotEmpty || _controller.currentAsrResult.isNotEmpty;
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -1871,29 +960,32 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Header
-          Row(
+          const Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Text(
+              Text(
                 'Translation Output',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF2D3748)),
               ),
             ],
           ),
           const SizedBox(height: 12),
-
-          // Unified ASR + Translation display (Dialogue Bubble Style, Single Side)
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               const Text(
                 'Conversation (ASR → MT)',
-                style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                    fontSize: 12,
+                    color: Colors.grey,
+                    fontWeight: FontWeight.bold),
               ),
-              if (_cascadeSegments.isNotEmpty || _currentAsrResult.isNotEmpty)
+              if (hasAnyText)
                 Text(
-                  '${_cascadeSegments.length} segments',
+                  '${segments.length} segments',
                   style: const TextStyle(fontSize: 11, color: Colors.grey),
                 ),
             ],
@@ -1908,14 +1000,19 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
               borderRadius: BorderRadius.circular(16),
               border: Border.all(color: Colors.grey.shade200),
             ),
-            child: _cascadeSegments.isEmpty && _currentAsrResult.isEmpty
+            child: !hasAnyText
                 ? Center(
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 20),
                       child: Text(
-                        _isRecording ? 'Listening...\n(正在倾听中...)' : '暂无识别与翻译记录\n点击底部麦克风开始说话',
+                        _controller.isRecording
+                            ? 'Listening...\n(正在倾听中...)'
+                            : '暂无识别与翻译记录\n点击底部麦克风开始说话',
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 13, color: Colors.grey.shade500, height: 1.5),
+                        style: TextStyle(
+                            fontSize: 13,
+                            color: Colors.grey.shade500,
+                            height: 1.5),
                       ),
                     ),
                   )
@@ -1925,11 +1022,15 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                   ),
           ),
           const SizedBox(height: 12),
-
-          // Performance Metrics
-          if (showPerfMetrics && (_mtEncoderMs != null || _ttsElapsedSec != null)) ...[
+          if (showPerfMetrics &&
+              (_controller.mtEncoderMs != null ||
+                  _controller.ttsElapsedSec != null)) ...[
             const SizedBox(height: 16),
-            const Text('Performance Metrics', style: TextStyle(fontSize: 12, color: Colors.grey, fontWeight: FontWeight.bold)),
+            const Text('Performance Metrics',
+                style: TextStyle(
+                    fontSize: 12,
+                    color: Colors.grey,
+                    fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.all(12),
@@ -1941,25 +1042,32 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (_mtEncoderMs != null) ...[
+                  if (_controller.mtEncoderMs != null) ...[
                     Text(
                       'Translation (MT):\n'
-                      ' - Input Tokens: ${_mtInputTokens ?? "N/A"}\n'
-                      ' - Prompt Time: ${_mtEncoderMs!.toStringAsFixed(1)} ms\n'
-                      ' - Output Tokens: ${_mtDecoderTokens ?? "N/A"}\n'
-                      ' - Decode Speed: ${_mtDecoderTokensPerSec?.toStringAsFixed(1) ?? "N/A"} tok/s',
-                      style: TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.indigo.shade900),
+                      ' - Input Tokens: ${_controller.mtInputTokens ?? "N/A"}\n'
+                      ' - Prompt Time: ${_controller.mtEncoderMs!.toStringAsFixed(1)} ms\n'
+                      ' - Output Tokens: ${_controller.mtDecoderTokens ?? "N/A"}\n'
+                      ' - Decode Speed: ${_controller.mtDecoderTokensPerSec?.toStringAsFixed(1) ?? "N/A"} tok/s',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: Colors.indigo.shade900),
                     ),
                   ],
-                  if (_mtEncoderMs != null && _ttsElapsedSec != null)
+                  if (_controller.mtEncoderMs != null &&
+                      _controller.ttsElapsedSec != null)
                     const Divider(height: 12, color: Colors.black12),
-                  if (_ttsElapsedSec != null) ...[
+                  if (_controller.ttsElapsedSec != null) ...[
                     Text(
                       'Speech Synthesis (TTS):\n'
-                      ' - Elapsed Time: ${_ttsElapsedSec!.toStringAsFixed(3)} s\n'
-                      ' - Audio Duration: ${_ttsAudioDurationSec!.toStringAsFixed(3)} s\n'
-                      ' - RTF (Real-Time Factor): ${_ttsRtf!.toStringAsFixed(3)}',
-                      style: TextStyle(fontSize: 11, fontFamily: 'monospace', color: Colors.indigo.shade900),
+                      ' - Elapsed Time: ${_controller.ttsElapsedSec!.toStringAsFixed(3)} s\n'
+                      ' - Audio Duration: ${_controller.ttsAudioDurationSec!.toStringAsFixed(3)} s\n'
+                      ' - RTF (Real-Time Factor): ${_controller.ttsRtf!.toStringAsFixed(3)}',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontFamily: 'monospace',
+                          color: Colors.indigo.shade900),
                     ),
                   ],
                 ],
@@ -1972,6 +1080,13 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
   }
 
   Widget _buildMicControlPanel() {
+    final segments = _controller.cascadeSegments;
+    final hasAny =
+        segments.isNotEmpty || _controller.currentAsrResult.isNotEmpty;
+    final canReplay = _controller.useTts &&
+        _controller.isTtsInitialized &&
+        segments.isNotEmpty;
+
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
       decoration: BoxDecoration(
@@ -1988,49 +1103,48 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           Text(
-            _pipelineStatus,
-            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF2D3748)),
+            _controller.pipelineStatus,
+            style: const TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF2D3748)),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 6),
-
-          // Symmetrically balanced Row matching Dual Dialogue bar & button sizing
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
-              // 1. Clear Button
               SizedBox(
                 width: 36,
                 height: 36,
                 child: IconButton(
                   padding: EdgeInsets.zero,
-                  onPressed: (_cascadeSegments.isEmpty && _currentAsrResult.isEmpty)
-                      ? null
-                      : _clearConversation,
+                  onPressed: hasAny ? _controller.clearConversation : null,
                   icon: const Icon(Icons.delete_outline, size: 18),
                   color: Colors.red.shade400,
                   disabledColor: Colors.grey.shade300,
                   tooltip: 'Clear Conversation',
                 ),
               ),
-
-              // 2. Stop TTS Button (visible when TTS is active)
               SizedBox(
                 width: 36,
                 height: 36,
                 child: AnimatedOpacity(
-                  opacity: (_isTtsPlaying || _isProcessingTtsQueue) ? 1.0 : 0.0,
+                  opacity: _controller.isTtsActive ? 1.0 : 0.0,
                   duration: const Duration(milliseconds: 200),
                   child: IgnorePointer(
-                    ignoring: !(_isTtsPlaying || _isProcessingTtsQueue),
+                    ignoring: !_controller.isTtsActive,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: _stopTts,
+                      onTap: _controller.stopTts,
                       child: Container(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
-                            colors: [Colors.orange.shade600, Colors.orange.shade400],
+                            colors: [
+                              Colors.orange.shade600,
+                              Colors.orange.shade400
+                            ],
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
                           ),
@@ -2043,32 +1157,28 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                             ),
                           ],
                         ),
-                        child: const Icon(Icons.volume_off_rounded, color: Colors.white, size: 18),
+                        child: const Icon(Icons.volume_off_rounded,
+                            color: Colors.white, size: 18),
                       ),
                     ),
                   ),
                 ),
               ),
-
-              // 3. Microphone Button (56x56 matching Dual Dialogue)
               GestureDetector(
-                onTap: () {
-                  if (_isRecording) {
-                    _stopRecording();
-                  } else {
-                    _startRecording();
-                  }
-                },
+                onTap: _onMicTap,
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 180),
                   width: 56,
                   height: 56,
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
-                      colors: _isRecording
+                      colors: _controller.isRecording
                           ? [Colors.red.shade600, Colors.red.shade400]
-                          : (_isEnginesReady
-                              ? [const Color(0xFF1E3C72), const Color(0xFF2A5298)]
+                          : (_controller.isEnginesReady
+                              ? [
+                                  const Color(0xFF1E3C72),
+                                  const Color(0xFF2A5298)
+                                ]
                               : [Colors.grey.shade400, Colors.grey.shade500]),
                       begin: Alignment.topLeft,
                       end: Alignment.bottomRight,
@@ -2076,9 +1186,11 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                     shape: BoxShape.circle,
                     boxShadow: [
                       BoxShadow(
-                        color: (_isRecording
+                        color: (_controller.isRecording
                                 ? Colors.red.shade300
-                                : (_isEnginesReady ? const Color(0xFF1E3C72) : Colors.grey))
+                                : (_controller.isEnginesReady
+                                    ? const Color(0xFF1E3C72)
+                                    : Colors.grey))
                             .withOpacity(0.35),
                         blurRadius: 10,
                         offset: const Offset(0, 4),
@@ -2086,39 +1198,31 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                     ],
                   ),
                   child: Icon(
-                    _isRecording ? Icons.stop_rounded : Icons.mic_rounded,
+                    _controller.isRecording
+                        ? Icons.stop_rounded
+                        : Icons.mic_rounded,
                     color: Colors.white,
                     size: 26,
                   ),
                 ),
               ),
-
-              // 4. Replay TTS Button
               SizedBox(
                 width: 36,
                 height: 36,
                 child: AnimatedOpacity(
-                  opacity: (_useTts && _ttsService.isInitialized && _cascadeSegments.isNotEmpty) ? 1.0 : 0.0,
+                  opacity: canReplay ? 1.0 : 0.0,
                   duration: const Duration(milliseconds: 200),
                   child: IgnorePointer(
-                    ignoring: !(_useTts && _ttsService.isInitialized && _cascadeSegments.isNotEmpty),
+                    ignoring: !canReplay,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: (_isTtsPlaying || _isProcessingTtsQueue)
+                      onTap: _controller.isTtsActive
                           ? null
-                          : () {
-                              final lastMt = _cascadeSegments.lastOrNull?.mt;
-                              if (lastMt != null && lastMt.isNotEmpty) {
-                                _ttsQueue.add(lastMt);
-                                _processTtsQueue();
-                              } else if (_mtText.isNotEmpty) {
-                                _runTts(_mtText);
-                              }
-                            },
+                          : _controller.replayLastTranslation,
                       child: Container(
                         decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            colors: [const Color(0xFF1E3C72), const Color(0xFF2A5298)],
+                          gradient: const LinearGradient(
+                            colors: [Color(0xFF1E3C72), Color(0xFF2A5298)],
                             begin: Alignment.topLeft,
                             end: Alignment.bottomRight,
                           ),
@@ -2131,22 +1235,23 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                             ),
                           ],
                         ),
-                        child: const Icon(Icons.volume_up_rounded, color: Colors.white, size: 18),
+                        child: const Icon(Icons.volume_up_rounded,
+                            color: Colors.white, size: 18),
                       ),
                     ),
                   ),
                 ),
               ),
-
-              // 5. Spacer to balance layout (width 36)
               const SizedBox(width: 36, height: 36),
             ],
           ),
           const SizedBox(height: 6),
           Text(
-            _isRecording
+            _controller.isRecording
                 ? 'Tap to Stop'
-                : (_isEnginesReady ? 'Tap to Speak' : 'Initialize Models to Speak'),
+                : (_controller.isEnginesReady
+                    ? 'Tap to Speak'
+                    : 'Initialize Models to Speak'),
             style: TextStyle(
               fontSize: 11,
               color: Colors.grey.shade600,

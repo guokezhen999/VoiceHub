@@ -14,6 +14,15 @@ import 'package:voice_app/utils/utils.dart';
 /// Streaming simultaneous interpretation via the simulst native pipeline.
 /// Runs in a dedicated background isolate to avoid blocking the Flutter UI thread.
 class SimulstService {
+  // ---- Live instances (for graceful app exit) ----------------------------
+  static final Set<SimulstService> _liveInstances = {};
+
+  /// Release every active Simulst engine instance (Metal GPU teardown on quit).
+  static Future<void> releaseAll() async {
+    final instances = _liveInstances.toList();
+    await Future.wait(instances.map((s) => s.deinitialize()));
+  }
+
   Pointer<Void>? handle;
   bool isInitialized = false;
 
@@ -108,6 +117,7 @@ class SimulstService {
         _workerSendPort = message;
         handle = Pointer<Void>.fromAddress(1); // Mock handle
         isInitialized = true;
+        _liveInstances.add(this);
         if (!completer.isCompleted) {
           completer.complete();
         }
@@ -197,6 +207,7 @@ class SimulstService {
     _worker?.kill(priority: Isolate.beforeNextEvent);
     _worker = null;
     handle = null;
+    _liveInstances.remove(this);
   }
 
   /// Resets the engine's internal buffers without tearing it down.

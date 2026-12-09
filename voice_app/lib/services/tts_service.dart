@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
@@ -29,31 +31,263 @@ class TtsSynthesisResult {
   });
 }
 
+// -----------------------------------------------------------------------------
+// Worker isolate protocol
+// -----------------------------------------------------------------------------
+
+class _TtsInitRequest {
+  final bool isSplit;
+  final String ttsEngineType;
+  final String? encoderPath;
+  final String? decoderPath;
+  final String modelPath;
+  final String modelDirPath;
+  final String tokensPath;
+  final String lexiconPath;
+  final String ruleFsts;
+  final String dataDir;
+  final String dictDir;
+  final String provider;
+  final SendPort replyPort;
+
+  const _TtsInitRequest({
+    required this.isSplit,
+    required this.ttsEngineType,
+    required this.encoderPath,
+    required this.decoderPath,
+    required this.modelPath,
+    required this.modelDirPath,
+    required this.tokensPath,
+    required this.lexiconPath,
+    required this.ruleFsts,
+    required this.dataDir,
+    required this.dictDir,
+    required this.provider,
+    required this.replyPort,
+  });
+}
+
+class _TtsInitResponse {
+  final int numSpeakers;
+  final String? error;
+
+  const _TtsInitResponse({this.numSpeakers = 0, this.error});
+}
+
+class _TtsSynthesizeRequest {
+  final String normalizedText;
+  final int speakerId;
+  final double speed;
+  final String filename;
+  final bool reportProgress;
+  final SendPort replyPort;
+
+  const _TtsSynthesizeRequest({
+    required this.normalizedText,
+    required this.speakerId,
+    required this.speed,
+    required this.filename,
+    required this.reportProgress,
+    required this.replyPort,
+  });
+}
+
+class _TtsProgressEvent {
+  final Float32List samples;
+  final double progress;
+
+  const _TtsProgressEvent(this.samples, this.progress);
+}
+
+class _TtsSynthesizeResponse {
+  final String? wavPath;
+  final double elapsedSec;
+  final double audioDurationSec;
+  final double rtf;
+  final String? error;
+
+  const _TtsSynthesizeResponse({
+    this.wavPath,
+    this.elapsedSec = 0.0,
+    this.audioDurationSec = 0.0,
+    this.rtf = 0.0,
+    this.error,
+  });
+}
+
+class _TtsDisposeRequest {
+  const _TtsDisposeRequest();
+}
+
+void _ttsWorkerMain(SendPort mainSendPort) {
+  final commandPort = ReceivePort();
+  mainSendPort.send(commandPort.sendPort);
+
+  sherpa_onnx.OfflineTts? tts;
+
+  commandPort.listen((message) {
+    if (message is _TtsInitRequest) {
+      try {
+        tts?.free();
+        tts = null;
+
+        sherpa_onnx.initBindings();
+
+        final sherpa_onnx.OfflineTtsModelConfig modelConfig;
+        if (message.isSplit && message.ttsEngineType == 'matcha') {
+          final matcha = sherpa_onnx.OfflineTtsMatchaModelConfig(
+            acousticModel: message.encoderPath!,
+            vocoder: message.decoderPath!,
+            lexicon: message.lexiconPath,
+            tokens: message.tokensPath,
+            dataDir: message.dataDir,
+          );
+          modelConfig = sherpa_onnx.OfflineTtsModelConfig(
+            numThreads: 2,
+            matcha: matcha,
+            provider: message.provider,
+          );
+        } else if (message.isSplit && message.ttsEngineType == 'vits_online') {
+          final vits = sherpa_onnx.OfflineTtsVitsModelConfig(
+            model: message.modelDirPath,
+            lexicon: message.lexiconPath,
+            tokens: message.tokensPath,
+            dataDir: message.dataDir,
+            dictDir: message.dictDir,
+          );
+          modelConfig = sherpa_onnx.OfflineTtsModelConfig(
+            numThreads: 2,
+            vits: vits,
+            provider: message.provider,
+          );
+        } else {
+          final vits = sherpa_onnx.OfflineTtsVitsModelConfig(
+            model: message.modelPath,
+            lexicon: message.lexiconPath,
+            tokens: message.tokensPath,
+            dataDir: message.dataDir,
+            dictDir: message.dictDir,
+          );
+          modelConfig = sherpa_onnx.OfflineTtsModelConfig(
+            numThreads: 2,
+            vits: vits,
+            provider: message.provider,
+          );
+        }
+
+        final config = sherpa_onnx.OfflineTtsConfig(
+          model: modelConfig,
+          ruleFsts: message.ruleFsts,
+        );
+        tts = sherpa_onnx.OfflineTts(config);
+        message.replyPort.send(_TtsInitResponse(numSpeakers: tts!.numSpeakers));
+      } catch (e) {
+        tts?.free();
+        tts = null;
+        message.replyPort.send(_TtsInitResponse(error: e.toString()));
+      }
+    } else if (message is _TtsSynthesizeRequest) {
+      final engine = tts;
+      if (engine == null) {
+        message.replyPort.send(
+          const _TtsSynthesizeResponse(
+              error: 'TtsService worker is not initialized.'),
+        );
+        return;
+      }
+
+      try {
+        final genConfig = sherpa_onnx.OfflineTtsGenerationConfig(
+          sid: message.speakerId,
+          speed: message.speed,
+          silenceScale: 0.2,
+        );
+
+        final stopwatch = Stopwatch()..start();
+
+        final audio = message.reportProgress
+            ? engine.generateWithConfig(
+                text: message.normalizedText,
+                config: genConfig,
+                onProgress: (samples, progress) {
+                  message.replyPort.send(_TtsProgressEvent(samples, progress));
+                  return 1;
+                },
+              )
+            : engine.generateWithConfig(
+                text: message.normalizedText,
+                config: genConfig,
+              );
+
+        final file = File(message.filename);
+        if (!file.parent.existsSync()) {
+          file.parent.createSync(recursive: true);
+        }
+
+        final ok = sherpa_onnx.writeWave(
+          filename: message.filename,
+          samples: audio.samples,
+          sampleRate: audio.sampleRate,
+        );
+        if (!ok) {
+          throw Exception('Failed to write WAV file: ${message.filename}');
+        }
+
+        stopwatch.stop();
+        final elapsed = stopwatch.elapsed.inMilliseconds / 1000.0;
+        final audioDuration =
+            audio.sampleRate > 0 ? audio.samples.length / audio.sampleRate : 0.0;
+        final rtf = audioDuration > 0 ? elapsed / audioDuration : 0.0;
+
+        message.replyPort.send(_TtsSynthesizeResponse(
+          wavPath: message.filename,
+          elapsedSec: elapsed,
+          audioDurationSec: audioDuration,
+          rtf: rtf,
+        ));
+      } catch (e) {
+        message.replyPort.send(_TtsSynthesizeResponse(error: e.toString()));
+      }
+    } else if (message is _TtsDisposeRequest) {
+      try {
+        tts?.free();
+      } catch (_) {}
+      tts = null;
+      commandPort.close();
+    }
+  });
+}
+
 /// Shared TTS engine lifecycle and synthesis helpers.
 ///
-/// Extracted from [TtsScreen] and [CascadeTranslationScreen] to avoid
-/// duplication of:
-///   - three-branch model config construction (matcha / vits_online / vits)
-///   - espeak-ng-data directory resolution
-///   - full-width → half-width punctuation conversion
-///   - WAV file name generation
-///   - [sherpa_onnx.OfflineTts] synthesis + file write
+/// Runs [sherpa_onnx.OfflineTts] initialization, synthesis, and WAV encoding
+/// inside a dedicated background worker isolate so the Flutter UI thread
+/// never stalls.
 class TtsService {
   // ---------------------------------------------------------------------------
   // Engine state (readable by callers)
   // ---------------------------------------------------------------------------
 
-  sherpa_onnx.OfflineTts? tts;
-  bool isInitialized = false;
+  bool _isInitialized = false;
+  ModelInfo? _currentModel;
+  int _maxSpeakerId = 0;
 
-  /// Maximum valid speaker ID (numSpeakers - 1).  0 when only one speaker.
-  int maxSpeakerId = 0;
+  Isolate? _workerIsolate;
+  SendPort? _workerSendPort;
+  int _generation = 0;
+  final Set<String> _generatedWavPaths = <String>{};
+
+  bool get isInitialized => _isInitialized;
+  ModelInfo? get currentModel => _currentModel;
+
+  /// Maximum valid speaker ID (numSpeakers - 1). 0 when only one speaker.
+  int get maxSpeakerId => _maxSpeakerId;
 
   // ---------------------------------------------------------------------------
   // Engine lifecycle
   // ---------------------------------------------------------------------------
 
-  /// Initialises [sherpa_onnx.OfflineTts] for [model].
+  /// Initialises [sherpa_onnx.OfflineTts] for [model] on a background isolate.
   ///
   /// Handles all three engine types automatically:
   ///   - `matcha`      → [sherpa_onnx.OfflineTtsMatchaModelConfig]
@@ -62,10 +296,9 @@ class TtsService {
   ///
   /// Throws on failure so callers can catch and show a snack-bar.
   Future<void> initialize(ModelInfo model) async {
-    if (isInitialized) return;
+    if (_isInitialized) return;
 
-    // sherpa_onnx native bindings must be initialised before first use.
-    sherpa_onnx.initBindings();
+    final gen = ++_generation;
 
     final encoderPath = model.ttsEncoderPath;
     final decoderPath = model.ttsDecoderPath;
@@ -92,87 +325,130 @@ class TtsService {
       }
     }
 
-    final provider = (Platform.isMacOS || Platform.isIOS) ? 'coreml' : 'cpu';
-    final sherpa_onnx.OfflineTtsModelConfig modelConfig;
-
-    if (isSplit && model.ttsEngineType == 'matcha') {
-      final matcha = sherpa_onnx.OfflineTtsMatchaModelConfig(
-        acousticModel: encoderPath,
-        vocoder: decoderPath,
-        lexicon: lexiconPath,
-        tokens: tokensPath,
-        dataDir: dataDir,
-      );
-      modelConfig = sherpa_onnx.OfflineTtsModelConfig(
-        numThreads: 2,
-        matcha: matcha,
-        provider: provider,
-      );
-    } else if (isSplit && model.ttsEngineType == 'vits_online') {
-      // Pass directory path so C++ auto-detection (offline-tts-impl.cc)
-      // finds encoder.onnx/decoder.onnx and routes to OnlineTtsVitsImpl.
-      final vits = sherpa_onnx.OfflineTtsVitsModelConfig(
-        model: model.path,
-        lexicon: lexiconPath,
-        tokens: tokensPath,
-        dataDir: dataDir,
-        dictDir: model.ttsDictDirPath ?? '',
-      );
-      modelConfig = sherpa_onnx.OfflineTtsModelConfig(
-        numThreads: 2,
-        vits: vits,
-        provider: provider,
-      );
-    } else {
-      final modelPath = model.ttsModelPath ?? '';
-      if (modelPath.isEmpty) {
-        throw Exception(
-            'VITS model file not found in directory ${model.path}');
-      }
-      final vits = sherpa_onnx.OfflineTtsVitsModelConfig(
-        model: modelPath,
-        lexicon: lexiconPath,
-        tokens: tokensPath,
-        dataDir: dataDir,
-        dictDir: model.ttsDictDirPath ?? '',
-      );
-      modelConfig = sherpa_onnx.OfflineTtsModelConfig(
-        numThreads: 2,
-        vits: vits,
-        provider: provider,
-      );
+    final modelPath = model.ttsModelPath ?? '';
+    if (!isSplit && modelPath.isEmpty) {
+      throw Exception('VITS model file not found in directory ${model.path}');
     }
 
-    final config = sherpa_onnx.OfflineTtsConfig(
-      model: modelConfig,
-      ruleFsts: ruleFsts,
-    );
+    final provider = (Platform.isMacOS || Platform.isIOS) ? 'coreml' : 'cpu';
 
-    tts = sherpa_onnx.OfflineTts(config);
+    final readyPort = ReceivePort();
+    Isolate? isolate;
+    try {
+      isolate = await Isolate.spawn(_ttsWorkerMain, readyPort.sendPort);
+      final workerSendPort = await readyPort.first as SendPort;
+      readyPort.close();
 
-    maxSpeakerId = (tts!.numSpeakers > 0) ? tts!.numSpeakers - 1 : 0;
-    isInitialized = true;
+      if (gen != _generation) {
+        workerSendPort.send(const _TtsDisposeRequest());
+        return;
+      }
+
+      final initReply = ReceivePort();
+      workerSendPort.send(_TtsInitRequest(
+        isSplit: isSplit,
+        ttsEngineType: model.ttsEngineType,
+        encoderPath: encoderPath,
+        decoderPath: decoderPath,
+        modelPath: modelPath,
+        modelDirPath: model.path,
+        tokensPath: tokensPath,
+        lexiconPath: lexiconPath,
+        ruleFsts: ruleFsts,
+        dataDir: dataDir,
+        dictDir: model.ttsDictDirPath ?? '',
+        provider: provider,
+        replyPort: initReply.sendPort,
+      ));
+
+      final response = await initReply.first as _TtsInitResponse;
+      initReply.close();
+
+      if (gen != _generation) {
+        workerSendPort.send(const _TtsDisposeRequest());
+        return;
+      }
+
+      if (response.error != null) {
+        workerSendPort.send(const _TtsDisposeRequest());
+        throw Exception(response.error);
+      }
+
+      _workerIsolate = isolate;
+      _workerSendPort = workerSendPort;
+      _currentModel = model;
+      _maxSpeakerId = (response.numSpeakers > 0) ? response.numSpeakers - 1 : 0;
+      _isInitialized = true;
+    } catch (_) {
+      readyPort.close();
+      isolate?.kill(priority: Isolate.immediate);
+      rethrow;
+    }
   }
 
-  /// Frees the native TTS engine and resets state.
+  /// Frees the native TTS engine, shuts down the worker isolate, and cleans up
+  /// temporary WAV files generated by this service.
   void deinitialize() {
-    tts?.free();
-    tts = null;
-    isInitialized = false;
-    maxSpeakerId = 0;
+    _generation++;
+    _workerSendPort?.send(const _TtsDisposeRequest());
+    _workerSendPort = null;
+    _workerIsolate?.kill(priority: Isolate.beforeNextEvent);
+    _workerIsolate = null;
+    _currentModel = null;
+    _isInitialized = false;
+    _maxSpeakerId = 0;
+    _cleanupTempWavFiles();
+  }
+
+  /// Disposes this service (alias for [deinitialize]) and cleans up old temp
+  /// `tts-*.wav` files.
+  void dispose() {
+    deinitialize();
+    _cleanupStaleTempTtsFiles();
+  }
+
+  void _cleanupTempWavFiles() {
+    if (_generatedWavPaths.isEmpty) return;
+    final paths = List<String>.from(_generatedWavPaths);
+    _generatedWavPaths.clear();
+    for (final path in paths) {
+      try {
+        final f = File(path);
+        if (f.existsSync()) {
+          f.deleteSync();
+        }
+      } catch (_) {}
+    }
+  }
+
+  void _cleanupStaleTempTtsFiles() {
+    getTemporaryDirectory().then((dir) async {
+      if (!await dir.exists()) return;
+      await for (final entity in dir.list(followLinks: false)) {
+        if (entity is File) {
+          final name = p.basename(entity.path);
+          if (name.startsWith('tts-') && name.endsWith('.wav')) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    }).catchError((_) {});
   }
 
   // ---------------------------------------------------------------------------
   // Synthesis
   // ---------------------------------------------------------------------------
 
-  /// Synthesises [text] and writes the result to a temporary WAV file.
+  /// Synthesises [text] on the background isolate and writes the result to a
+  /// temporary WAV file.
   ///
   /// [prefix] is prepended to the file name (e.g. `'tts'` or `'tts-cascade'`).
   /// [suffix] is appended before the `.wav` extension (e.g. speaker/speed tag).
   ///
   /// Returns a [TtsSynthesisResult] with the file path and timing metrics.
-  /// Throws if the engine is not initialised or if [sherpa_onnx.writeWave] fails.
+  /// Throws if the engine is not initialised or if WAV encoding fails.
   Future<TtsSynthesisResult> synthesize({
     required String text,
     required ModelInfo model,
@@ -182,7 +458,8 @@ class TtsService {
     String suffix = '',
     int Function(Float32List samples, double progress)? onProgress,
   }) async {
-    if (!isInitialized || tts == null) {
+    final workerPort = _workerSendPort;
+    if (!_isInitialized || workerPort == null) {
       throw StateError('TtsService is not initialized. Call initialize() first.');
     }
 
@@ -191,61 +468,46 @@ class TtsService {
     final decoderPath = model.ttsDecoderPath;
     final isSplit = encoderPath != null && decoderPath != null;
 
-    final String normalizedText;
-    if (isSplit) {
-      normalizedText = model.normalizeText(text);
-    } else {
-      normalizedText = convertFullWidthToHalfWidth(text);
-    }
-
-    final genConfig = sherpa_onnx.OfflineTtsGenerationConfig(
-      sid: speakerId,
-      speed: speed,
-      silenceScale: 0.2,
-    );
-
-    final stopwatch = Stopwatch()..start();
-
-    final audio = onProgress != null
-        ? tts!.generateWithConfig(
-            text: normalizedText,
-            config: genConfig,
-            onProgress: onProgress,
-          )
-        : tts!.generateWithConfig(
-            text: normalizedText,
-            config: genConfig,
-          );
+    final String normalizedText =
+        isSplit ? model.normalizeText(text) : convertFullWidthToHalfWidth(text);
 
     final filename = await generateWavFilename(prefix, suffix);
+    final replyPort = ReceivePort();
+    final completer = Completer<TtsSynthesisResult>();
 
-    final file = File(filename);
-    if (!await file.parent.exists()) {
-      await file.parent.create(recursive: true);
-    }
+    late final StreamSubscription<dynamic> sub;
+    sub = replyPort.listen((msg) {
+      if (msg is _TtsProgressEvent) {
+        onProgress?.call(msg.samples, msg.progress);
+      } else if (msg is _TtsSynthesizeResponse) {
+        sub.cancel();
+        replyPort.close();
+        if (msg.error != null || msg.wavPath == null) {
+          completer.completeError(
+            Exception(msg.error ?? 'Unknown TTS synthesis error'),
+          );
+        } else {
+          _generatedWavPaths.add(msg.wavPath!);
+          completer.complete(TtsSynthesisResult(
+            wavPath: msg.wavPath!,
+            elapsedSec: msg.elapsedSec,
+            audioDurationSec: msg.audioDurationSec,
+            rtf: msg.rtf,
+          ));
+        }
+      }
+    });
 
-    final ok = sherpa_onnx.writeWave(
+    workerPort.send(_TtsSynthesizeRequest(
+      normalizedText: normalizedText,
+      speakerId: speakerId,
+      speed: speed,
       filename: filename,
-      samples: audio.samples,
-      sampleRate: audio.sampleRate,
-    );
+      reportProgress: onProgress != null,
+      replyPort: replyPort.sendPort,
+    ));
 
-    if (!ok) {
-      throw Exception('Failed to write WAV file: $filename');
-    }
-
-    stopwatch.stop();
-    final elapsed = stopwatch.elapsed.inMilliseconds / 1000.0;
-    final audioDuration =
-        audio.sampleRate > 0 ? audio.samples.length / audio.sampleRate : 0.0;
-    final rtf = audioDuration > 0 ? elapsed / audioDuration : 0.0;
-
-    return TtsSynthesisResult(
-      wavPath: filename,
-      elapsedSec: elapsed,
-      audioDurationSec: audioDuration,
-      rtf: rtf,
-    );
+    return completer.future;
   }
 
   // ---------------------------------------------------------------------------

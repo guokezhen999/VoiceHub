@@ -19,6 +19,15 @@ import 'package:voice_app/services/advanced_settings.dart';
 /// (same pattern as [SimulstService]) so model load / decode never blocks
 /// the Flutter UI thread.
 class AsrService {
+  // ---- Live instances (for graceful app exit) ----------------------------
+  static final Set<AsrService> _liveInstances = {};
+
+  /// Release every active ASR engine instance (e.g. Qwen3-ASR Metal GPU).
+  static Future<void> releaseAll() async {
+    final instances = _liveInstances.toList();
+    await Future.wait(instances.map((s) => s.deinitialize()));
+  }
+
   static const List<String> leadingPuncs = [
     '，', '。', '？', '！', '、', '；', ',', '.', '?', '!', ';',
   ];
@@ -133,6 +142,7 @@ class AsrService {
         _workerSendPort = message;
         handle = Pointer<Void>.fromAddress(1); // mock ready marker
         isInitialized = true;
+        _liveInstances.add(this);
         if (!completer.isCompleted) completer.complete();
       } else if (message is _AsrWorkerError) {
         if (!completer.isCompleted) {
@@ -193,6 +203,7 @@ class AsrService {
 
     _worker?.kill(priority: Isolate.beforeNextEvent);
     _worker = null;
+    _liveInstances.remove(this);
   }
 
   /// Resets the engine's internal buffers without tearing it down.

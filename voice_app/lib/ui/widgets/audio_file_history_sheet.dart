@@ -2,12 +2,9 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:audioplayers/audioplayers.dart';
-import 'package:file_picker/file_picker.dart';
-import 'package:path/path.dart' as p;
 import 'package:voice_app/services/audio_file_history_store.dart';
 import 'package:voice_app/models/subtitle_segment.dart';
-import 'package:voice_app/services/subtitle_export_service.dart';
-import 'package:voice_app/ffi/voice_engine_ffi_bridge.dart';
+import 'package:voice_app/ui/widgets/subtitle_export_helper.dart';
 
 /// Bottom sheet listing saved audio file transcription sessions.
 class AudioFileHistorySheet extends StatefulWidget {
@@ -521,110 +518,30 @@ class _AudioFileHistoryPreviewSheetState extends State<_AudioFileHistoryPreviewS
     return '$minutes:$seconds';
   }
 
-  Future<void> _exportSrtFile() async {
-    if (widget.session.subtitles.isEmpty) return;
-    try {
-      final baseAudioName = p.basenameWithoutExtension(widget.session.fileName);
-      final srcLang = widget.session.sourceLang.replaceAll(' ', '');
-      final tgtLang = widget.session.targetLang.replaceAll(' ', '');
-      final now = DateTime.now();
-      final timeStr = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}'
-          '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
-      
-      final srtDefaultName = '${baseAudioName}_${srcLang}_${tgtLang}_$timeStr.srt';
-      
-      final savePath = await FilePicker.saveFile(
-        dialogTitle: 'Export SRT File',
-        fileName: srtDefaultName,
-        type: FileType.custom,
-        allowedExtensions: ['srt'],
-      );
-      if (savePath != null) {
-        await SubtitleExportService.exportToSrtFile(widget.session.subtitles, savePath);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('SRT exported successfully to: ${p.basename(savePath)}'), backgroundColor: Colors.green),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to export SRT: $e'), backgroundColor: Colors.red),
-        );
-      }
-    }
+  Future<void> _exportSrtFile() {
+    return SubtitleExportHelper.exportSrt(
+      context: context,
+      subtitles: widget.session.subtitles,
+      audioFileName: widget.session.fileName,
+      sourceLang: widget.session.sourceLang,
+      targetLang: widget.session.targetLang,
+    );
   }
 
-  Future<void> _exportZipArchive() async {
-    if (widget.session.subtitles.isEmpty) return;
-    try {
-      if (!File(widget.session.audioPath).existsSync()) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Saved audio file not found on disk.'), backgroundColor: Colors.red),
-        );
-        return;
-      }
-      
-      // Ensure VoiceEngine FFI bridge is initialized before decoding
-      await VoiceEngineBridge.init();
-      
-      final samples = VoiceEngineBridge.instance.decodeAudioFile(widget.session.audioPath);
-      if (samples == null || samples.isEmpty) {
-        throw Exception('Decoded samples are empty or null.');
-      }
-      
-      final baseAudioName = p.basenameWithoutExtension(widget.session.fileName);
-      final srcLang = widget.session.sourceLang.replaceAll(' ', '');
-      final tgtLang = widget.session.targetLang.replaceAll(' ', '');
-      final now = DateTime.now();
-      final timeStr = '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}'
-          '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
-      
-      final zipDefaultName = '${baseAudioName}_${srcLang}_${tgtLang}_$timeStr.zip';
-      
-      final savePath = await FilePicker.saveFile(
-        dialogTitle: 'Export ZIP Archive',
-        fileName: zipDefaultName,
-        type: FileType.custom,
-        allowedExtensions: ['zip'],
-      );
-      
-      if (savePath != null) {
+  Future<void> _exportZipArchive() {
+    return SubtitleExportHelper.exportZip(
+      context: context,
+      subtitles: widget.session.subtitles,
+      audioFileName: widget.session.fileName,
+      sourceLang: widget.session.sourceLang,
+      targetLang: widget.session.targetLang,
+      audioPath: widget.session.audioPath,
+      onExportingChanged: (exporting) {
         if (mounted) {
-          setState(() {
-            _isExporting = true;
-          });
+          setState(() => _isExporting = exporting);
         }
-        
-        await SubtitleExportService.exportToZip(
-          audioFileName: widget.session.fileName,
-          sourceLang: widget.session.sourceLang,
-          targetLang: widget.session.targetLang,
-          subtitles: widget.session.subtitles,
-          audioSamples: samples,
-          targetZipPath: savePath,
-        );
-        
-        if (mounted) {
-          setState(() {
-            _isExporting = false;
-          });
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('ZIP exported successfully to: ${p.basename(savePath)}'), backgroundColor: Colors.green),
-          );
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isExporting = false;
-        });
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to export ZIP: $e'), backgroundColor: Colors.red),
-        );
-      }
-    }
+      },
+    );
   }
 
   @override

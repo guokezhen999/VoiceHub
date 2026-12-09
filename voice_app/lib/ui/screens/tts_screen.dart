@@ -163,7 +163,7 @@ class _TtsScreenState extends State<TtsScreen> {
     if (!_ttsService.isInitialized) {
       await _initializeEngine();
     }
-    if (!mounted || _ttsService.tts == null) return;
+    if (!mounted || !_ttsService.isInitialized) return;
 
     final text = _textController.text.trim();
     if (text.isEmpty) {
@@ -768,7 +768,7 @@ class _TtsScreenState extends State<TtsScreen> {
     _playerStateSub?.cancel();
     _textController.dispose();
     _logsController.dispose();
-    _ttsService.deinitialize();
+    _ttsService.dispose();
     _audioPlayer.dispose();
     super.dispose();
   }

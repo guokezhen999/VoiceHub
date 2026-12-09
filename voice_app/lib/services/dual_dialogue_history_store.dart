@@ -1,13 +1,8 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
-import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa_onnx;
 import 'package:voice_app/models/subtitle_segment.dart';
 import 'package:voice_app/services/audio_file_history_store.dart';
+import 'package:voice_app/services/json_history_store.dart';
 
 /// One spoken turn from speaker A or B.
 class DualDialogueTurn {
@@ -239,7 +234,8 @@ class DualDialogueSession {
 
   factory DualDialogueSession.fromJson(Map<String, dynamic> json) {
     final turns = (json['turns'] as List<dynamic>? ?? [])
-        .map((e) => DualDialogueTurn.fromJson(Map<String, dynamic>.from(e as Map)))
+        .map((e) =>
+            DualDialogueTurn.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     return DualDialogueSession(
       id: json['id'] as String,
@@ -274,53 +270,24 @@ class DualDialogueSession {
 ///   `<Application Support>/history/dual_dialogue/sessions/<id>.json`
 ///   `<Application Support>/history/dual_dialogue/audio/<id>.wav`
 class DualDialogueHistoryStore {
-  static final _rand = Random();
+  static final _store =
+      JsonHistoryStore<DualDialogueSession, DualDialogueHistorySummary>(
+    subDir: 'dual_dialogue',
+    idPrefix: 'dual',
+    sessionId: (s) => s.id,
+    summaryId: (s) => s.id,
+    summaryUpdatedAt: (s) => s.updatedAt,
+    toSummary: (s) => s.toSummary(),
+    sessionFromJson: DualDialogueSession.fromJson,
+    sessionToJson: (s) => s.toJson(),
+    summaryFromJson: DualDialogueHistorySummary.fromJson,
+    summaryToJson: (s) => s.toJson(),
+    audioPathOf: (s) => s.audioPath,
+    applyRename: (session, newName, now) =>
+        session.copyWith(title: newName, updatedAt: now),
+  );
 
-  static Future<Directory> _baseDir() async {
-    final appSupport = await getApplicationSupportDirectory();
-    final dir = Directory(p.join(appSupport.path, 'history', 'dual_dialogue'));
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    return dir;
-  }
-
-  static Future<Directory> _sessionsDir() async {
-    final base = await _baseDir();
-    final dir = Directory(p.join(base.path, 'sessions'));
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    return dir;
-  }
-
-  static Future<Directory> _audioDir() async {
-    final base = await _baseDir();
-    final dir = Directory(p.join(base.path, 'audio'));
-    if (!await dir.exists()) {
-      await dir.create(recursive: true);
-    }
-    return dir;
-  }
-
-  static Future<File> _indexFile() async {
-    final base = await _baseDir();
-    return File(p.join(base.path, 'index.json'));
-  }
-
-  static Future<File> _sessionFile(String id) async {
-    final sessions = await _sessionsDir();
-    return File(p.join(sessions.path, '$id.json'));
-  }
-
-  static String newId() {
-    final now = DateTime.now().toUtc();
-    final stamp =
-        '${now.year.toString().padLeft(4, '0')}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}-'
-        '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
-    final suffix = List.generate(4, (_) => _rand.nextInt(16).toRadixString(16)).join();
-    return 'dual-$stamp-$suffix';
-  }
+  static String newId() => _store.newId();
 
   static String defaultTitle(DateTime dt) {
     String two(int n) => n.toString().padLeft(2, '0');
@@ -329,116 +296,39 @@ class DualDialogueHistoryStore {
         '${two(local.hour)}${two(local.minute)}${two(local.second)}';
   }
 
-  static Future<List<DualDialogueHistorySummary>> list() async {
-    final file = await _indexFile();
-    if (!await file.exists()) return [];
-    try {
-      final raw = jsonDecode(await file.readAsString());
-      if (raw is! List) return [];
-      final items = raw
-          .map((e) => DualDialogueHistorySummary.fromJson(Map<String, dynamic>.from(e as Map)))
-          .toList();
-      items.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      return items;
-    } catch (_) {
-      return [];
-    }
-  }
+  static Future<List<DualDialogueHistorySummary>> list() => _store.list();
 
   static Future<List<AudioFileHistorySummary>> listAsAudioSummaries() async {
     final items = await list();
     return items.map((e) => e.toAudioSummary()).toList();
   }
 
-  static Future<void> _writeIndex(List<DualDialogueHistorySummary> items) async {
-    final file = await _indexFile();
-    items.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    await file.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(items.map((e) => e.toJson()).toList()),
-    );
-  }
-
-  static Future<DualDialogueSession?> load(String id) async {
-    final file = await _sessionFile(id);
-    if (!await file.exists()) return null;
-    try {
-      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-      return DualDialogueSession.fromJson(json);
-    } catch (_) {
-      return null;
-    }
-  }
+  static Future<DualDialogueSession?> load(String id) => _store.load(id);
 
   static Future<AudioFileHistorySession?> loadAsAudioSession(String id) async {
     final session = await load(id);
     return session?.toAudioFileSession();
   }
 
-  static Future<void> save(DualDialogueSession session) async {
-    final file = await _sessionFile(session.id);
-    await file.writeAsString(
-      const JsonEncoder.withIndent('  ').convert(session.toJson()),
-    );
+  static Future<void> save(DualDialogueSession session) => _store.save(session);
 
-    final index = await list();
-    final summary = session.toSummary();
-    final existing = index.indexWhere((e) => e.id == session.id);
-    if (existing >= 0) {
-      index[existing] = summary;
-    } else {
-      index.add(summary);
-    }
-    await _writeIndex(index);
-  }
+  static Future<void> rename(String id, String newName) =>
+      _store.rename(id, newName);
 
-  static Future<void> rename(String id, String newName) async {
-    final session = await load(id);
-    if (session == null) return;
-    await save(session.copyWith(
-      title: newName.trim(),
-      updatedAt: DateTime.now(),
-    ));
-  }
-
-  static Future<void> delete(String id) async {
-    final session = await load(id);
-    if (session != null && session.audioPath.isNotEmpty) {
-      final audioFile = File(session.audioPath);
-      if (await audioFile.exists()) {
-        await audioFile.delete();
-      }
-    }
-
-    final file = await _sessionFile(id);
-    if (await file.exists()) {
-      await file.delete();
-    }
-
-    final index = await list();
-    index.removeWhere((e) => e.id == id);
-    await _writeIndex(index);
-  }
+  static Future<void> delete(String id) => _store.delete(id);
 
   /// Saves Float32 PCM samples into a 16kHz WAV file. Returns absolute path.
   static Future<String> saveVadAudioWav({
     required String id,
     required Float32List samples,
     int sampleRate = 16000,
-  }) async {
-    final audioDir = await _audioDir();
-    final targetPath = p.join(audioDir.path, '$id.wav');
-
-    sherpa_onnx.initBindings();
-    final ok = sherpa_onnx.writeWave(
-      filename: targetPath,
-      samples: samples,
-      sampleRate: sampleRate,
-    );
-    if (!ok) {
-      throw Exception('Failed to write dual dialogue audio WAV: $targetPath');
-    }
-    return targetPath;
-  }
+  }) =>
+      _store.saveVadAudioWav(
+        id: id,
+        samples: samples,
+        sampleRate: sampleRate,
+        errorPrefix: 'Failed to write dual dialogue audio WAV',
+      );
 
   /// Build a session from UI turns. [existingId]/[createdAt] keep continuity.
   static DualDialogueSession buildSession({
@@ -470,23 +360,8 @@ class DualDialogueHistoryStore {
   }
 
   /// Calculates total size of all files in dual_dialogue history store.
-  static Future<int> getStorageSize() async {
-    final dir = await _baseDir();
-    if (!await dir.exists()) return 0;
-    int size = 0;
-    await for (final entity in dir.list(recursive: true, followLinks: false)) {
-      if (entity is File) {
-        size += await entity.length();
-      }
-    }
-    return size;
-  }
+  static Future<int> getStorageSize() => _store.getStorageSize();
 
   /// Clears all history sessions and audio files in dual_dialogue history store.
-  static Future<void> clearAll() async {
-    final dir = await _baseDir();
-    if (await dir.exists()) {
-      await dir.delete(recursive: true);
-    }
-  }
+  static Future<void> clearAll() => _store.clearAll();
 }

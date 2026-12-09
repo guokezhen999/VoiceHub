@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:archive/archive_io.dart';
@@ -7,6 +8,25 @@ import 'package:voice_app/models/subtitle_segment.dart';
 
 /// Service to handle SRT formatting, audio slicing, and ZIP package export for offline file transcriptions.
 class SubtitleExportService {
+  /// Builds the default timestamped export filename (`<base>_<src>_<tgt>_<ts>.<ext>`).
+  static String buildDefaultExportFileName({
+    required String? audioFileName,
+    required String sourceLang,
+    required String targetLang,
+    required String extension,
+  }) {
+    final baseAudioName = audioFileName != null && audioFileName.isNotEmpty
+        ? p.basenameWithoutExtension(audioFileName)
+        : 'audio';
+    final srcLang = sourceLang.replaceAll(' ', '');
+    final tgtLang = targetLang.replaceAll(' ', '');
+    final now = DateTime.now();
+    final timeStr =
+        '${now.year}${now.month.toString().padLeft(2, '0')}${now.day.toString().padLeft(2, '0')}'
+        '${now.hour.toString().padLeft(2, '0')}${now.minute.toString().padLeft(2, '0')}${now.second.toString().padLeft(2, '0')}';
+    return '${baseAudioName}_${srcLang}_${tgtLang}_$timeStr.$extension';
+  }
+
   /// Generates the SRT format string from a list of subtitle segments.
   static String generateSrtContent(List<SubtitleSegment> subtitles) {
     final buffer = StringBuffer();
@@ -17,13 +37,15 @@ class SubtitleExportService {
   }
 
   /// Exports SRT content to a file at [targetPath].
-  static Future<void> exportToSrtFile(List<SubtitleSegment> subtitles, String targetPath) async {
+  static Future<void> exportToSrtFile(
+      List<SubtitleSegment> subtitles, String targetPath) async {
     final srtContent = generateSrtContent(subtitles);
     final file = File(targetPath);
     await file.writeAsString(srtContent);
   }
 
-  /// Exports the transcript as a ZIP archive containing a markdown transcript and sliced WAV segments.
+  /// Exports the transcript as a ZIP archive containing a markdown transcript
+  /// and sliced WAV segments. Runs WAV slicing and ZIP encoding off the UI thread.
   static Future<void> exportToZip({
     required String audioFileName,
     required String sourceLang,
@@ -31,82 +53,98 @@ class SubtitleExportService {
     required List<SubtitleSegment> subtitles,
     required Float32List audioSamples,
     required String targetZipPath,
-  }) async {
-    // Initialize native bindings before calling writeWave
-    sherpa_onnx.initBindings();
+  }) {
+    // Copy subtitle fields into plain sendable records for isolate safety.
+    final segData = subtitles
+        .map((s) => (
+              index: s.index,
+              start: s.start,
+              end: s.end,
+              startFmt: s.formatTime(s.start),
+              endFmt: s.formatTime(s.end),
+              originalText: s.originalText,
+              translatedText: s.translatedText,
+            ))
+        .toList(growable: false);
 
-    // 1. Create a temporary folder
-    final tempDir = await Directory.systemTemp.createTemp('voice_export_');
-    final wavDir = Directory(p.join(tempDir.path, 'wav'));
-    await wavDir.create();
+    return Isolate.run(() async {
+      sherpa_onnx.initBindings();
 
-    // 2. Generate Markdown Content and slice audio segment by segment
-    final mdBuffer = StringBuffer();
-    mdBuffer.writeln('# Audio Transcription & Translation');
-    mdBuffer.writeln();
-    mdBuffer.writeln('- **Original File**: $audioFileName');
-    mdBuffer.writeln('- **Source Language**: $sourceLang');
-    mdBuffer.writeln('- **Target Language**: $targetLang');
-    mdBuffer.writeln('- **Export Date**: ${DateTime.now().toLocal().toString()}');
-    mdBuffer.writeln();
-    mdBuffer.writeln('---');
-    mdBuffer.writeln();
+      final tempDir = await Directory.systemTemp.createTemp('voice_export_');
+      try {
+        final wavDir = Directory(p.join(tempDir.path, 'wav'));
+        await wavDir.create();
 
-    for (final seg in subtitles) {
-      // a. Extract samples
-      final int startSample = (seg.start * 16000).round().clamp(0, audioSamples.length);
-      final int endSample = (seg.end * 16000).round().clamp(0, audioSamples.length);
-      
-      if (endSample > startSample) {
-        final Float32List segmentSamples = Float32List.sublistView(audioSamples, startSample, endSample);
-        final segmentWavName = 'segment_${seg.index}.wav';
-        final segmentWavPath = p.join(wavDir.path, segmentWavName);
+        final mdBuffer = StringBuffer();
+        mdBuffer.writeln('# Audio Transcription & Translation');
+        mdBuffer.writeln();
+        mdBuffer.writeln('- **Original File**: $audioFileName');
+        mdBuffer.writeln('- **Source Language**: $sourceLang');
+        mdBuffer.writeln('- **Target Language**: $targetLang');
+        mdBuffer
+            .writeln('- **Export Date**: ${DateTime.now().toLocal().toString()}');
+        mdBuffer.writeln();
+        mdBuffer.writeln('---');
+        mdBuffer.writeln();
 
-        // b. Write wave file using sherpa-onnx utility
-        final ok = sherpa_onnx.writeWave(
-          filename: segmentWavPath,
-          samples: segmentSamples,
-          sampleRate: 16000,
-        );
-        if (!ok) {
-          throw Exception('Failed to write segment audio wave file: $segmentWavPath');
+        for (final seg in segData) {
+          final int startSample =
+              (seg.start * 16000).round().clamp(0, audioSamples.length);
+          final int endSample =
+              (seg.end * 16000).round().clamp(0, audioSamples.length);
+
+          if (endSample > startSample) {
+            final Float32List segmentSamples =
+                Float32List.sublistView(audioSamples, startSample, endSample);
+            final segmentWavName = 'segment_${seg.index}.wav';
+            final segmentWavPath = p.join(wavDir.path, segmentWavName);
+
+            final ok = sherpa_onnx.writeWave(
+              filename: segmentWavPath,
+              samples: segmentSamples,
+              sampleRate: 16000,
+            );
+            if (!ok) {
+              throw Exception(
+                  'Failed to write segment audio wave file: $segmentWavPath');
+            }
+          }
+
+          mdBuffer.writeln(
+              '### Segment #${seg.index} (${seg.startFmt} --> ${seg.endFmt})');
+          mdBuffer.writeln('[Play Audio](wav/segment_${seg.index}.wav)');
+          mdBuffer.writeln();
+          mdBuffer.writeln('- **$sourceLang (src)**: ${seg.originalText}');
+          if (seg.translatedText.isNotEmpty) {
+            mdBuffer.writeln('- **$targetLang (tgt)**: ${seg.translatedText}');
+          }
+          mdBuffer.writeln();
+          mdBuffer.writeln('---');
+          mdBuffer.writeln();
+        }
+
+        final mdFile = File(p.join(tempDir.path, 'transcript.md'));
+        await mdFile.writeAsString(mdBuffer.toString());
+
+        final encoder = ZipFileEncoder();
+        encoder.create(targetZipPath);
+        try {
+          await encoder.addFile(mdFile, 'transcript.md');
+
+          final wavFiles = wavDir.listSync();
+          for (final entity in wavFiles) {
+            if (entity is File) {
+              await encoder.addFile(entity, 'wav/${p.basename(entity.path)}');
+            }
+          }
+        } finally {
+          await encoder.close();
+        }
+      } finally {
+        if (await tempDir.exists()) {
+          await tempDir.delete(recursive: true);
         }
       }
-
-      // c. Append to markdown
-      mdBuffer.writeln('### Segment #${seg.index} (${seg.formatTime(seg.start)} --> ${seg.formatTime(seg.end)})');
-      mdBuffer.writeln('[Play Audio](wav/segment_${seg.index}.wav)');
-      mdBuffer.writeln();
-      mdBuffer.writeln('- **$sourceLang (src)**: ${seg.originalText}');
-      if (seg.translatedText.isNotEmpty) {
-        mdBuffer.writeln('- **$targetLang (tgt)**: ${seg.translatedText}');
-      }
-      mdBuffer.writeln();
-      mdBuffer.writeln('---');
-      mdBuffer.writeln();
-    }
-
-    // 3. Write Markdown file
-    final mdFile = File(p.join(tempDir.path, 'transcript.md'));
-    await mdFile.writeAsString(mdBuffer.toString());
-
-    // 4. Create the ZIP archive
-    final encoder = ZipFileEncoder();
-    encoder.create(targetZipPath);
-    
-    // Add the markdown file at root of the zip
-    await encoder.addFile(mdFile, 'transcript.md');
-
-    // Add wav folder contents
-    final wavFiles = wavDir.listSync();
-    for (final entity in wavFiles) {
-      if (entity is File) {
-        await encoder.addFile(entity, 'wav/${p.basename(entity.path)}');
-      }
-    }
-    await encoder.close();
-
-    // 5. Cleanup the temporary build directory
-    await tempDir.delete(recursive: true);
+    });
   }
 }
