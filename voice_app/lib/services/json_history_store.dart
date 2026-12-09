@@ -32,6 +32,7 @@ class JsonHistoryStore<TSession, TSummary> {
   final String? Function(TSession)? audioPathOf;
   final TSession Function(TSession session, String newName, DateTime now)?
       applyRename;
+  final Future<Directory> Function()? baseDirProvider;
 
   Future<void> _writeLock = Future<void>.value();
 
@@ -48,6 +49,7 @@ class JsonHistoryStore<TSession, TSummary> {
     required this.summaryToJson,
     this.audioPathOf,
     this.applyRename,
+    this.baseDirProvider,
   });
 
   /// Serializes all mutating operations on this store to avoid concurrent
@@ -65,7 +67,9 @@ class JsonHistoryStore<TSession, TSummary> {
   }
 
   Future<Directory> _baseDir() async {
-    final appSupport = await getApplicationSupportDirectory();
+    final appSupport = baseDirProvider != null
+        ? await baseDirProvider!()
+        : await getApplicationSupportDirectory();
     final dir = Directory(p.join(appSupport.path, 'history', subDir));
     if (!await dir.exists()) {
       await dir.create(recursive: true);

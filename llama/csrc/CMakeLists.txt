@@ -86,6 +86,7 @@ endif()
 
 target_include_directories(llamacpp_nmt
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../common/csrc"
     PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR}
     PRIVATE "${LLAMA_CPP_DIR}/include"
     PRIVATE "${LLAMA_CPP_DIR}/src"

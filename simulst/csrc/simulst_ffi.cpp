@@ -1,7 +1,6 @@
 #include "simulst_ffi.h"
+#include "ffi_common.h"
 
-#include <cstring>
-#include <exception>
 #include <memory>
 #include <string>
 
@@ -9,19 +8,9 @@
 #include "simulst_config.h"
 #include "streaming_ast_pipeline.h"
 
+VOICEHUB_FFI_DECLARE_ENGINE_ERROR_STATE(SimulstFfiTag)
+
 namespace {
-
-thread_local std::string g_last_error;
-
-void SetError(const std::string& msg) {
-  g_last_error = msg;
-}
-
-const char* ToHeap(const std::string& s) {
-  char* buf = new char[s.size() + 1];
-  std::memcpy(buf, s.c_str(), s.size() + 1);
-  return buf;
-}
 
 bool ParseBoolField(const nlohmann::json& j, const char* key, bool default_value) {
   if (!j.contains(key)) return default_value;
@@ -109,10 +98,10 @@ struct SimulstHandle {
 };
 
 SimulstHandle* simulst_create(const char* json_config) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
     if (!json_config) {
-      SetError("json_config is null");
+      SetLastError("json_config is null");
       return nullptr;
     }
 
@@ -121,34 +110,28 @@ SimulstHandle* simulst_create(const char* json_config) {
       nlohmann::json j = nlohmann::json::parse(json_config);
       ApplyJsonToConfig(j, &cfg, true);
     } catch (const std::exception& e) {
-      SetError(std::string("invalid json config: ") + e.what());
+      SetLastError(std::string("invalid json config: ") + e.what());
       return nullptr;
     }
 
     auto handle = std::make_unique<SimulstHandle>();
     if (!handle->pipeline.Init(cfg)) {
-      SetError(handle->pipeline.LastError());
+      SetLastError(handle->pipeline.LastError());
       return nullptr;
     }
     return handle.release();
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    return nullptr;
-  } catch (...) {
-    SetError("unknown C++ exception in simulst_create");
-    return nullptr;
-  }
+  VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 int32_t simulst_set_tasks(SimulstHandle* handle, const char* json_tasks) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
     if (!handle) {
-      SetError("handle is null");
+      SetLastError("handle is null");
       return 0;
     }
     if (!json_tasks) {
-      SetError("json_tasks is null");
+      SetLastError("json_tasks is null");
       return 0;
     }
 
@@ -172,77 +155,53 @@ int32_t simulst_set_tasks(SimulstHandle* handle, const char* json_tasks) {
         cfg.prompt = j.value("prompt", cfg.prompt);
       }
     } catch (const std::exception& e) {
-      SetError(std::string("invalid json tasks: ") + e.what());
+      SetLastError(std::string("invalid json tasks: ") + e.what());
       return 0;
     }
 
     if (!cfg.enable_transcribe && !cfg.enable_translate) {
-      SetError("at least one of enable_transcribe or enable_translate must be true");
+      SetLastError("at least one of enable_transcribe or enable_translate must be true");
       return 0;
     }
 
     if (!handle->pipeline.SetTasks(cfg)) {
-      SetError(handle->pipeline.LastError());
+      SetLastError(handle->pipeline.LastError());
       return 0;
     }
     return 1;
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    return 0;
-  } catch (...) {
-    SetError("unknown C++ exception in simulst_set_tasks");
-    return 0;
-  }
+  VOICEHUB_FFI_CATCH_RETURN(0)
 }
 
 void simulst_accept_waveform(SimulstHandle* handle, const float* samples, int32_t n) {
-  try {
+  VOICEHUB_FFI_TRY
     if (!handle) return;
     handle->pipeline.AcceptWaveform(samples, n);
-  } catch (const std::exception& e) {
-    SetError(e.what());
-  } catch (...) {
-    SetError("unknown C++ exception in simulst_accept_waveform");
-  }
+  VOICEHUB_FFI_CATCH_VOID()
 }
 
 const char* simulst_poll(SimulstHandle* handle) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
     if (!handle) {
-      SetError("handle is null");
+      SetLastError("handle is null");
       return nullptr;
     }
-    return ToHeap(handle->pipeline.PollJson());
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    return nullptr;
-  } catch (...) {
-    SetError("unknown C++ exception in simulst_poll");
-    return nullptr;
-  }
+    return voicehub::ffi::AllocCString(handle->pipeline.PollJson());
+  VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 void simulst_flush(SimulstHandle* handle) {
-  try {
+  VOICEHUB_FFI_TRY
     if (!handle) return;
     handle->pipeline.Flush();
-  } catch (const std::exception& e) {
-    SetError(e.what());
-  } catch (...) {
-    SetError("unknown C++ exception in simulst_flush");
-  }
+  VOICEHUB_FFI_CATCH_VOID()
 }
 
 void simulst_reset(SimulstHandle* handle) {
-  try {
+  VOICEHUB_FFI_TRY
     if (!handle) return;
     handle->pipeline.Reset();
-  } catch (const std::exception& e) {
-    SetError(e.what());
-  } catch (...) {
-    SetError("unknown C++ exception in simulst_reset");
-  }
+  VOICEHUB_FFI_CATCH_VOID()
 }
 
 void simulst_destroy(SimulstHandle* handle) {
@@ -252,16 +211,9 @@ void simulst_destroy(SimulstHandle* handle) {
 }
 
 void simulst_free_string(const char* str) {
-  try {
-    delete[] str;
-  } catch (...) {}
+  voicehub::ffi::FreeCString(str);
 }
 
 const char* simulst_last_error() {
-  try {
-    if (g_last_error.empty()) return nullptr;
-    return g_last_error.c_str();
-  } catch (...) {
-    return nullptr;
-  }
+  return GetLastError();
 }

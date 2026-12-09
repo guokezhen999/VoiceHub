@@ -434,11 +434,10 @@ void StreamingAstPipeline::ResolveStreamingChunkParams() {
 
   resolved_embed_chunk_size_ = new_embed_chunk;
   resolved_max_llm_segments_ = new_max_segments;
-  std::fprintf(stderr,
-               "simulst streaming: num_chunks=%d embed_frames_per_step=%d "
-               "embed_chunk_size=%d max_llm_segments=%d\n",
-               config_.EffectiveNumChunks(), frames_per_step,
-               resolved_embed_chunk_size_, resolved_max_llm_segments_);
+  DebugLog("simulst streaming: num_chunks=%d embed_frames_per_step=%d "
+           "embed_chunk_size=%d max_llm_segments=%d\n",
+           config_.EffectiveNumChunks(), frames_per_step,
+           resolved_embed_chunk_size_, resolved_max_llm_segments_);
 }
 
 void StreamingAstPipeline::MaybeEvictLlmKvBySegmentLimit() {
@@ -486,9 +485,8 @@ void StreamingAstPipeline::EndSegment(FinalizedSegment* out) {
   if (!in_segment_) return;
   const int32_t llm_embed_cap =
       llm_embed_cap_ >= 0 ? llm_embed_cap_ : encoder_->TotalEmbedFrames();
-  std::fprintf(stderr,
-               "[simulst] EndSegment: freeze llm embed cap=%d (total=%d)\n",
-               llm_embed_cap, encoder_->TotalEmbedFrames());
+  DebugLog("[simulst] EndSegment: freeze llm embed cap=%d (total=%d)\n",
+           llm_embed_cap, encoder_->TotalEmbedFrames());
 
   PadAudioTailForEncoder();
   fbank_->InputFinished();
@@ -596,10 +594,9 @@ void StreamingAstPipeline::DrainFbankAndEncoder(bool allow_partial) {
     if (start >= ready) break;
     if (start + window > ready) {
       if (!allow_partial) {
-        std::fprintf(stderr,
-                     "[simulst] incomplete encoder window after tail padding: "
-                     "start=%d ready=%d window=%d\n",
-                     start, ready, window);
+        DebugLog("[simulst] incomplete encoder window after tail padding: "
+                 "start=%d ready=%d window=%d\n",
+                 start, ready, window);
       }
       break;
     }
@@ -628,10 +625,9 @@ void StreamingAstPipeline::MaybeDecodeChunks(bool is_last_chunk,
   if (total <= last_decoded_embed_idx_) {
     if (is_last_chunk && max_embed_frames >= 0 &&
         encoder_total > max_embed_frames) {
-      std::fprintf(stderr,
-                   "[simulst] skip tail embed decode: decoded=%d cap=%d "
-                   "encoder_total=%d\n",
-                   last_decoded_embed_idx_, max_embed_frames, encoder_total);
+      DebugLog("[simulst] skip tail embed decode: decoded=%d cap=%d "
+               "encoder_total=%d\n",
+               last_decoded_embed_idx_, max_embed_frames, encoder_total);
     }
     return;
   }
@@ -667,10 +663,9 @@ void StreamingAstPipeline::MaybeDecodeChunks(bool is_last_chunk,
         task.partial = display;
       };
 
-      std::fprintf(stderr,
-                   "[simulst] decode_%s chunk=%d embed_take=%d is_last_chunk=%d\n",
-                   TaskKindName(task.kind), chunk_index_, take,
-                   is_last_chunk ? 1 : 0);
+      DebugLog("[simulst] decode_%s chunk=%d embed_take=%d is_last_chunk=%d\n",
+               TaskKindName(task.kind), chunk_index_, take,
+               is_last_chunk ? 1 : 0);
 
       const std::string chunk_text = task.decoder->FeedChunk(
           task.prompt, slice.data(), take, config_.max_new_tokens,
@@ -763,9 +758,8 @@ void StreamingAstPipeline::AcceptWaveform(const float* samples, int32_t n) {
                post_speech_size_ + window <= config_.max_post_speech_samples) {
       if (post_speech_size_ == 0) {
         llm_embed_cap_ = encoder_->TotalEmbedFrames();
-        std::fprintf(stderr,
-                     "[simulst] VAD speech ended: stop LLM decode, embed_cap=%d\n",
-                     llm_embed_cap_);
+        DebugLog("[simulst] VAD speech ended: stop LLM decode, embed_cap=%d\n",
+                 llm_embed_cap_);
       }
       ProcessSpeechWindow(w, window, false);
       post_speech_size_ += window;
@@ -822,9 +816,8 @@ void StreamingAstPipeline::DrainCircularBufferTail() {
                post_speech_size_ + window <= config_.max_post_speech_samples) {
       if (post_speech_size_ == 0) {
         llm_embed_cap_ = encoder_->TotalEmbedFrames();
-        std::fprintf(stderr,
-                     "[simulst] VAD speech ended: stop LLM decode, embed_cap=%d\n",
-                     llm_embed_cap_);
+        DebugLog("[simulst] VAD speech ended: stop LLM decode, embed_cap=%d\n",
+                 llm_embed_cap_);
       }
       ProcessSpeechWindow(padded.data(), window, false);
       post_speech_size_ += window;

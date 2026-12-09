@@ -24,6 +24,7 @@ SHERPA_ONNX_DIR="${SCRIPT_DIR}/../sherpa-onnx"
 TOOLCHAIN_FILE="${SHERPA_ONNX_DIR}/toolchains/ios.toolchain.cmake"
 SHERPA_XCFW="${SHERPA_ONNX_DIR}/build-ios/sherpa-onnx.xcframework"
 ORT_XCFW="${SHERPA_ONNX_DIR}/build-ios/ios-onnxruntime/onnxruntime.xcframework"
+LLAMACPP_XCFW="${SCRIPT_DIR}/../llama/build-ios/llamacpp_nmt.xcframework"
 
 if [ ! -f "${TOOLCHAIN_FILE}" ]; then
   echo "ERROR: iOS toolchain not found at ${TOOLCHAIN_FILE}"
@@ -39,6 +40,11 @@ if [ ! -d "${ORT_XCFW}" ]; then
   echo "Build sherpa-onnx for iOS first (it downloads onnxruntime): cd ../sherpa-onnx && ./build-ios.sh"
   exit 1
 fi
+if [ ! -d "${LLAMACPP_XCFW}" ]; then
+  echo "ERROR: llama.cpp iOS xcframework not found at ${LLAMACPP_XCFW}"
+  echo "Build llama for iOS first: cd ../llama && ./build_ios.sh"
+  exit 1
+fi
 
 # ---- Build target ------------------------------------------------------------
 build_target() {
@@ -51,6 +57,7 @@ build_target() {
   local ort_fw="${ORT_XCFW}/${xcfw_platform}/onnxruntime.framework"
   local ort_inc="${ort_fw}/Headers"
   local ort_lib="${ort_fw}/onnxruntime"
+  local llamacpp_lib="${LLAMACPP_XCFW}/${xcfw_platform}/llamacpp_nmt.framework/llamacpp_nmt"
 
   echo ""
   echo "========================================"
@@ -66,7 +73,7 @@ build_target() {
     -DCMAKE_BUILD_TYPE=Release \
     -DSIMULST_BUILD_SHARED=ON \
     -DSIMULST_BUILD_TEST=OFF \
-    -DGGML_OPENMP=OFF \
+    -DLLAMACPP_LIB="${llamacpp_lib}" \
     -DSHERPA_ONNX_LIB="${sherpa_lib}" \
     -DSHERPA_ONNX_INCLUDE_DIR="${sherpa_inc}" \
     -DONNXRUNTIME_LIB="${ort_lib}" \

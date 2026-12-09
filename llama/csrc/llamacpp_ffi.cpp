@@ -1,10 +1,9 @@
 #include "llamacpp_ffi.h"
+#include "ffi_common.h"
 #include "llamacpp_config.h"
 #include "llamacpp_translator.h"
 #include "llamacpp_asr.h"
 
-#include <cstring>
-#include <exception>
 #include <memory>
 #include <string>
 
@@ -24,25 +23,10 @@ struct LlamaAsrHandle {
 };
 
 // ---------------------------------------------------------------------------
-// Thread-local error state
+// Thread-local error state & heap string helper
 // ---------------------------------------------------------------------------
 
-static thread_local std::string g_last_error;
-
-static void set_error(const std::string& err) {
-    g_last_error = err;
-}
-
-// ---------------------------------------------------------------------------
-// Helper: copy string to heap (caller must free with llamacpp_free_string)
-// ---------------------------------------------------------------------------
-
-static const char* str_to_heap(const std::string& s) {
-    if (s.empty()) return nullptr;
-    char* buf = new char[s.size() + 1];
-    std::memcpy(buf, s.c_str(), s.size() + 1);
-    return buf;
-}
+VOICEHUB_FFI_DECLARE_ENGINE_ERROR_STATE(LlamaFfiTag)
 
 // ---------------------------------------------------------------------------
 // C API implementation
@@ -59,8 +43,8 @@ LlamaTranslatorHandle* llamacpp_create_translator(
     int32_t chat_mode,
     const char* system_prompt)
 {
-    try {
-        g_last_error.clear();
+    VOICEHUB_FFI_TRY
+        ClearLastError();
 
         auto h = std::make_unique<LlamaTranslatorHandle>();
 
@@ -81,44 +65,32 @@ LlamaTranslatorHandle* llamacpp_create_translator(
         h->config.system_prompt = system_prompt ? system_prompt : "";
 
         if (!h->translator.Init(h->config)) {
-            set_error(h->translator.LastError());
+            SetLastError(h->translator.LastError());
             return nullptr;
         }
 
         h->ready = true;
         return h.release();
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return nullptr;
-    } catch (...) {
-        set_error("unknown C++ exception in llamacpp_create_translator");
-        return nullptr;
-    }
+    VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 const char* llamacpp_translate(LlamaTranslatorHandle* handle, const char* source_text) {
-    try {
-        g_last_error.clear();
+    VOICEHUB_FFI_TRY
+        ClearLastError();
 
         if (!handle || !handle->ready) {
-            set_error("Translator not initialized");
+            SetLastError("Translator not initialized");
             return nullptr;
         }
 
         std::string result = handle->translator.Translate(source_text ? source_text : "");
         if (result.empty() && !handle->translator.LastError().empty()) {
-            set_error(handle->translator.LastError());
+            SetLastError(handle->translator.LastError());
             return nullptr;
         }
 
-        return str_to_heap(result);
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return nullptr;
-    } catch (...) {
-        set_error("unknown C++ exception in llamacpp_translate");
-        return nullptr;
-    }
+        return voicehub::ffi::AllocCString(result, /*empty_as_null=*/true);
+    VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 const char* llamacpp_translate_streaming(
@@ -127,11 +99,11 @@ const char* llamacpp_translate_streaming(
     llamacpp_token_callback on_token,
     void* user_data)
 {
-    try {
-        g_last_error.clear();
+    VOICEHUB_FFI_TRY
+        ClearLastError();
 
         if (!handle || !handle->ready) {
-            set_error("Translator not initialized");
+            SetLastError("Translator not initialized");
             return nullptr;
         }
 
@@ -146,18 +118,12 @@ const char* llamacpp_translate_streaming(
         std::string result = handle->translator.TranslateStreaming(
             source_text ? source_text : "", cpp_callback);
         if (result.empty() && !handle->translator.LastError().empty()) {
-            set_error(handle->translator.LastError());
+            SetLastError(handle->translator.LastError());
             return nullptr;
         }
 
-        return str_to_heap(result);
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return nullptr;
-    } catch (...) {
-        set_error("unknown C++ exception in llamacpp_translate_streaming");
-        return nullptr;
-    }
+        return voicehub::ffi::AllocCString(result, /*empty_as_null=*/true);
+    VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 int32_t llamacpp_is_ready(const LlamaTranslatorHandle* handle) {
@@ -175,46 +141,32 @@ void llamacpp_destroy_translator(LlamaTranslatorHandle* handle) {
 }
 
 void llamacpp_set_enable_thinking(LlamaTranslatorHandle* handle, int32_t enable_thinking) {
-    try {
+    VOICEHUB_FFI_TRY
         if (handle) {
             handle->config.enable_thinking = (enable_thinking != 0);
             handle->translator.SetEnableThinking(enable_thinking != 0);
         }
-    } catch (const std::exception& e) {
-        set_error(e.what());
-    } catch (...) {
-        set_error("unknown C++ exception in llamacpp_set_enable_thinking");
-    }
+    VOICEHUB_FFI_CATCH_VOID()
 }
 
 void llamacpp_set_languages(
     LlamaTranslatorHandle* handle,
     const char* source_lang,
     const char* target_lang) {
-    try {
+    VOICEHUB_FFI_TRY
         if (!handle) return;
         handle->config.source_lang = source_lang ? source_lang : "";
         handle->config.target_lang = target_lang ? target_lang : "";
         handle->translator.SetLanguages(handle->config.source_lang, handle->config.target_lang);
-    } catch (const std::exception& e) {
-        set_error(e.what());
-    } catch (...) {
-        set_error("unknown C++ exception in llamacpp_set_languages");
-    }
+    VOICEHUB_FFI_CATCH_VOID()
 }
 
 void llamacpp_free_string(const char* str) {
-    try {
-        delete[] str;
-    } catch (...) {}
+    voicehub::ffi::FreeCString(str);
 }
 
 const char* llamacpp_last_error() {
-    try {
-        return g_last_error.empty() ? nullptr : g_last_error.c_str();
-    } catch (...) {
-        return nullptr;
-    }
+    return GetLastError();
 }
 
 LlamaAsrHandle* llamacpp_create_asr(
@@ -224,8 +176,8 @@ LlamaAsrHandle* llamacpp_create_asr(
     int32_t n_threads,
     int32_t n_gpu_layers,
     int32_t max_tokens) {
-    try {
-        g_last_error.clear();
+    VOICEHUB_FFI_TRY
+        ClearLastError();
         auto handle = std::make_unique<LlamaAsrHandle>();
         LlamaAsrConfig config;
         config.model_path = model_path ? model_path : "";
@@ -235,18 +187,12 @@ LlamaAsrHandle* llamacpp_create_asr(
         config.n_gpu_layers = n_gpu_layers;
         config.max_tokens = max_tokens > 0 ? max_tokens : 256;
         if (!handle->asr.Init(config)) {
-            set_error(handle->asr.LastError());
+            SetLastError(handle->asr.LastError());
             return nullptr;
         }
         handle->ready = true;
         return handle.release();
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return nullptr;
-    } catch (...) {
-        set_error("unknown C++ exception in llamacpp_create_asr");
-        return nullptr;
-    }
+    VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 const char* llamacpp_asr_transcribe_pcm(
@@ -254,51 +200,39 @@ const char* llamacpp_asr_transcribe_pcm(
     const float* samples,
     int32_t n_samples,
     int32_t sample_rate) {
-    try {
-        g_last_error.clear();
+    VOICEHUB_FFI_TRY
+        ClearLastError();
         if (!handle || !handle->ready) {
-            set_error("ASR not initialized");
+            SetLastError("ASR not initialized");
             return nullptr;
         }
         std::string result = handle->asr.TranscribePcm(
             samples, n_samples > 0 ? static_cast<size_t>(n_samples) : 0,
             sample_rate);
         if (result.empty()) {
-            set_error(handle->asr.LastError());
+            SetLastError(handle->asr.LastError());
             return nullptr;
         }
-        return str_to_heap(result);
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return nullptr;
-    } catch (...) {
-        set_error("unknown C++ exception in llamacpp_asr_transcribe_pcm");
-        return nullptr;
-    }
+        return voicehub::ffi::AllocCString(result, /*empty_as_null=*/true);
+    VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 const char* llamacpp_asr_transcribe_file(
     LlamaAsrHandle* handle,
     const char* audio_path) {
-    try {
-        g_last_error.clear();
+    VOICEHUB_FFI_TRY
+        ClearLastError();
         if (!handle || !handle->ready) {
-            set_error("ASR not initialized");
+            SetLastError("ASR not initialized");
             return nullptr;
         }
         std::string result = handle->asr.TranscribeFile(audio_path ? audio_path : "");
         if (result.empty()) {
-            set_error(handle->asr.LastError());
+            SetLastError(handle->asr.LastError());
             return nullptr;
         }
-        return str_to_heap(result);
-    } catch (const std::exception& e) {
-        set_error(e.what());
-        return nullptr;
-    } catch (...) {
-        set_error("unknown C++ exception in llamacpp_asr_transcribe_file");
-        return nullptr;
-    }
+        return voicehub::ffi::AllocCString(result, /*empty_as_null=*/true);
+    VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 int32_t llamacpp_asr_is_ready(const LlamaAsrHandle* handle) {

@@ -1,22 +1,36 @@
 #include "opus_mt_ffi.h"
+#include "ffi_common.h"
 #include "opus_mt_translator.h"
 
+#include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
-#include <exception>
 #include <fstream>
 #include <memory>
 #include <string>
 
 #include "nlohmann/json.hpp"
 
+VOICEHUB_FFI_DECLARE_ENGINE_ERROR_STATE(OpusMtFfiTag)
+
 namespace {
 
-// Thread-local error string (avoids cross-thread races and UAF on c_str()).
-thread_local std::string g_last_error;
+bool OpusMtFfiDebugEnabled() {
+#ifndef NDEBUG
+  return true;
+#else
+  const char* v = std::getenv("OPUS_MT_DEBUG");
+  return v && v[0] != '\0' && std::strcmp(v, "0") != 0;
+#endif
+}
 
-void SetError(const std::string& msg) {
-  g_last_error = msg;
+void OpusMtFfiDebugLog(const char* fmt, ...) {
+  if (!OpusMtFfiDebugEnabled()) return;
+  va_list args;
+  va_start(args, fmt);
+  std::vfprintf(stderr, fmt, args);
+  va_end(args);
 }
 
 // Build paths relative to a model directory.
@@ -87,16 +101,16 @@ OpusMtTranslatorHandle* opus_mt_create_translator(
     const char* model_dir,
     int32_t max_length,
     int32_t num_threads) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
 
     if (!model_dir) {
-      SetError("model_dir is null");
+      SetLastError("model_dir is null");
       return nullptr;
     }
 
-    fprintf(stderr, "[opus-mt] create_translator: model_dir=%s max_len=%d threads=%d\n",
-            model_dir, max_length, num_threads);
+    OpusMtFfiDebugLog("[opus-mt] create_translator: model_dir=%s max_len=%d threads=%d\n",
+                      model_dir, max_length, num_threads);
 
     auto handle = std::make_unique<OpusMtTranslatorHandle>();
     handle->model_dir = model_dir;
@@ -147,62 +161,47 @@ OpusMtTranslatorHandle* opus_mt_create_translator(
       cfg.inter_op_num_threads = num_threads;
     }
 
-    fprintf(stderr, "[opus-mt] Calling translator.Init()...\n");
+    OpusMtFfiDebugLog("[opus-mt] Calling translator.Init()...\n");
     if (!handle->translator.Init(cfg)) {
       const auto& inner = handle->translator.LastError();
-      SetError("Failed to init translator for: " + std::string(model_dir) +
-               (inner.empty() ? "" : " — " + inner));
-      fprintf(stderr, "[opus-mt] Init FAILED: %s\n", inner.c_str());
+      SetLastError("Failed to init translator for: " + std::string(model_dir) +
+                   (inner.empty() ? "" : " — " + inner));
+      OpusMtFfiDebugLog("[opus-mt] Init FAILED: %s\n", inner.c_str());
       return nullptr;
     }
-    fprintf(stderr, "[opus-mt] Init OK\n");
+    OpusMtFfiDebugLog("[opus-mt] Init OK\n");
 
     return handle.release();
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    return nullptr;
-  } catch (...) {
-    SetError("unknown C++ exception in opus_mt_create_translator");
-    return nullptr;
-  }
+  VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 const char* opus_mt_translate(
     OpusMtTranslatorHandle* handle,
     const char* source_text) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
 
     if (!handle) {
-      SetError("handle is null");
+      SetLastError("handle is null");
       return nullptr;
     }
     if (!source_text) {
-      SetError("source_text is null");
+      SetLastError("source_text is null");
       return nullptr;
     }
     if (!handle->translator.IsReady()) {
-      SetError("translator is not ready");
+      SetLastError("translator is not ready");
       return nullptr;
     }
 
     std::string result = handle->translator.Translate(source_text);
     if (result.empty()) {
-      SetError("translation produced empty result");
+      SetLastError("translation produced empty result");
       return nullptr;
     }
 
-    // Allocate C string that the caller must free with opus_mt_free_string().
-    char* cstr = new char[result.size() + 1];
-    std::memcpy(cstr, result.c_str(), result.size() + 1);
-    return cstr;
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    return nullptr;
-  } catch (...) {
-    SetError("unknown C++ exception in opus_mt_translate");
-    return nullptr;
-  }
+    return voicehub::ffi::AllocCString(result);
+  VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 const char* opus_mt_translate_streaming(
@@ -210,39 +209,31 @@ const char* opus_mt_translate_streaming(
     const char* source_text,
     opus_mt_token_callback on_token,
     void* user_data) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
 
     if (!handle) {
-      SetError("handle is null");
+      SetLastError("handle is null");
       return nullptr;
     }
     if (!source_text) {
-      SetError("source_text is null");
+      SetLastError("source_text is null");
       return nullptr;
     }
     if (!handle->translator.IsReady()) {
-      SetError("translator is not ready");
+      SetLastError("translator is not ready");
       return nullptr;
     }
 
     std::string result = handle->translator.TranslateStreaming(
         source_text, on_token, user_data);
     if (result.empty()) {
-      SetError("translation produced empty result");
+      SetLastError("translation produced empty result");
       return nullptr;
     }
 
-    char* cstr = new char[result.size() + 1];
-    std::memcpy(cstr, result.c_str(), result.size() + 1);
-    return cstr;
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    return nullptr;
-  } catch (...) {
-    SetError("unknown C++ exception in opus_mt_translate_streaming");
-    return nullptr;
-  }
+    return voicehub::ffi::AllocCString(result);
+  VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 int32_t opus_mt_is_ready(const OpusMtTranslatorHandle* handle) {
@@ -264,16 +255,9 @@ void opus_mt_destroy_translator(OpusMtTranslatorHandle* handle) {
 }
 
 void opus_mt_free_string(const char* str) {
-  try {
-    delete[] str;
-  } catch (...) {}
+  voicehub::ffi::FreeCString(str);
 }
 
 const char* opus_mt_last_error() {
-  try {
-    if (g_last_error.empty()) return nullptr;
-    return g_last_error.c_str();
-  } catch (...) {
-    return nullptr;
-  }
+  return GetLastError();
 }

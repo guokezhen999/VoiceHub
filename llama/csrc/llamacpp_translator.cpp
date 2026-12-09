@@ -5,7 +5,9 @@
 
 #include <cmath>
 #include <cctype>
+#include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <chrono>
@@ -24,6 +26,33 @@ void EnsureLlamaBackendInit() {
         llama_backend_init();
     });
 }
+
+bool LlamaDebugEnabled() {
+#ifndef NDEBUG
+    return true;
+#else
+    const char* v = std::getenv("LLAMACPP_DEBUG");
+    return v && v[0] != '\0' && std::strcmp(v, "0") != 0;
+#endif
+}
+
+void LlamaDebugLog(const char* fmt, ...) {
+    if (!LlamaDebugEnabled()) return;
+    va_list args;
+    va_start(args, fmt);
+    std::vfprintf(stderr, fmt, args);
+    va_end(args);
+    std::fflush(stderr);
+}
+
+struct ScopedLlamaBatch {
+    llama_batch batch;
+    ScopedLlamaBatch(int32_t n_tokens, int32_t embd, int32_t n_seq_max)
+        : batch(llama_batch_init(n_tokens, embd, n_seq_max)) {}
+    ~ScopedLlamaBatch() { llama_batch_free(batch); }
+    ScopedLlamaBatch(const ScopedLlamaBatch&) = delete;
+    ScopedLlamaBatch& operator=(const ScopedLlamaBatch&) = delete;
+};
 
 }  // namespace
 
@@ -118,12 +147,16 @@ bool LlamaTranslator::Init(const LlamaConfig& config) {
     vocab_ = llama_model_get_vocab(model_);
 
     // Create context
+    // Sequence 1 is only used for static system-prompt KV prefix caching in
+    // non-chat, non-HyMT translation mode; otherwise n_seq_max = 1 halves KV RAM.
+    const bool uses_seq1_prefix_cache =
+        !config_.chat_mode && !IsHunyuanMtModel(config_.model_path);
     const int32_t n_threads = config_.n_threads > 0 ? config_.n_threads : 4;
     llama_context_params ctx_params = llama_context_default_params();
     ctx_params.n_ctx   = config_.n_ctx;
     ctx_params.n_batch = config_.n_batch;
     ctx_params.n_ubatch = config_.n_batch;
-    ctx_params.n_seq_max = 2; // Support parallel sequences for static KV cache injection
+    ctx_params.n_seq_max = uses_seq1_prefix_cache ? 2 : 1;
     ctx_params.n_threads = n_threads;
     ctx_params.n_threads_batch = n_threads;
 
@@ -353,8 +386,7 @@ std::string LlamaTranslator::BuildPrompt(const std::string& source_text) {
         prompt += "<think>\n\n</think>\n\n";
     }
 
-    std::fprintf(stderr, "\n--- LLAMA TRANSLATOR PROMPT START ---\n%s\n--- LLAMA TRANSLATOR PROMPT END ---\n\n", prompt.c_str());
-    std::fflush(stderr);
+    LlamaDebugLog("\n--- LLAMA TRANSLATOR PROMPT START ---\n%s\n--- LLAMA TRANSLATOR PROMPT END ---\n\n", prompt.c_str());
 
     return prompt;
 }
@@ -412,13 +444,11 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
                     }
 
                     if (llama_decode(ctx_, batch) != 0) {
-                        std::fprintf(stderr, "ERROR: failed to precompute system prompt KV cache\n");
-                        std::fflush(stderr);
+                        LlamaDebugLog("ERROR: failed to precompute system prompt KV cache\n");
                     } else {
                         sys_prompt_cached_ = true;
                         sys_prompt_len_ = sys_len;
-                        std::fprintf(stderr, "KV cache precompute: successfully cached %zu system prompt tokens on sequence 1\n", sys_len);
-                        std::fflush(stderr);
+                        LlamaDebugLog("KV cache precompute: successfully cached %zu system prompt tokens on sequence 1\n", sys_len);
                     }
                     llama_batch_free(batch);
                 }
@@ -433,8 +463,7 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
                     // 4. We keep the cached tokens (length = sys_prompt_len_)
                     n_keep = sys_prompt_len_;
                     
-                    std::fprintf(stderr, "KV cache injection: injected %zu precomputed system prompt tokens from seq 1 to seq 0\n", sys_prompt_len_);
-                    std::fflush(stderr);
+                    LlamaDebugLog("KV cache injection: injected %zu precomputed system prompt tokens from seq 1 to seq 0\n", sys_prompt_len_);
                 }
             }
         }
@@ -466,9 +495,8 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
         }
     }
 
-    std::fprintf(stderr, "KV cache reuse: kept %zu tokens out of %zu input tokens (last run had %zu tokens)\n",
-                 n_keep, input_tokens.size(), last_tokens_.size());
-    std::fflush(stderr);
+    LlamaDebugLog("KV cache reuse: kept %zu tokens out of %zu input tokens (last run had %zu tokens)\n",
+                  n_keep, input_tokens.size(), last_tokens_.size());
 
     // ---- Prompt processing with batch chunking ----
     auto t_prompt_start = std::chrono::high_resolution_clock::now();
@@ -518,6 +546,13 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
                                   !IsHunyuanMtModel(config_.model_path);
 
     const int32_t n_vocab = llama_vocab_n_tokens(vocab_);
+    ScopedLlamaBatch single_guard(1, 0, 1);
+    llama_batch& single = single_guard.batch;
+    single.n_tokens = 1;
+    single.n_seq_id[0] = 1;
+    single.seq_id[0][0] = 0;
+    single.logits[0] = true;
+
     llama_token next_token;
     for (int i = 0; i < config_.max_tokens; i++) {
         if (i == 0 && prompt_ends_with_think) {
@@ -536,21 +571,14 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
         result.tokens.push_back(next_token);
         llama_sampler_accept(sampler_, next_token);
 
-        // Decode the single token with explicit position.
-        llama_batch single = llama_batch_init(1, 0, 1);
-        single.n_tokens = 1;
+        // Decode the single token with explicit position using reused batch.
         single.token[0] = next_token;
         single.pos[0] = static_cast<llama_pos>(input_tokens.size() + i);
-        single.n_seq_id[0] = 1;
-        single.seq_id[0][0] = 0;
-        single.logits[0] = true;
 
         if (llama_decode(ctx_, single) != 0) {
             error_ = "llama_decode failed at token " + std::to_string(i);
-            llama_batch_free(single);
             return result;
         }
-        llama_batch_free(single);
 
         // Callback with cumulative partial text.
         if (on_token) {

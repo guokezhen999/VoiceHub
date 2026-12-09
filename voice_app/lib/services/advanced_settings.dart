@@ -11,15 +11,15 @@ class AdvancedSettings {
   /// Decoding method for ASR: 'modified_beam_search' (default/Beam Search) or 'greedy_search'.
   static String asrDecodingMethod = 'modified_beam_search';
 
-  static Future<File> _configFile() async {
-    final appSupport = await getApplicationSupportDirectory();
+  static Future<File> _configFile({Directory? directory}) async {
+    final appSupport = directory ?? await getApplicationSupportDirectory();
     return File(p.join(appSupport.path, 'advanced_settings.json'));
   }
 
   /// Loads persisted advanced settings from disk.
-  static Future<void> load() async {
+  static Future<void> load({Directory? directory}) async {
     try {
-      final file = await _configFile();
+      final file = await _configFile(directory: directory);
       if (!await file.exists()) return;
       final decoded = jsonDecode(await file.readAsString());
       if (decoded is! Map<String, dynamic>) return;
@@ -38,9 +38,9 @@ class AdvancedSettings {
   }
 
   /// Persists current advanced settings to disk.
-  static Future<void> save() async {
+  static Future<void> save({Directory? directory}) async {
     try {
-      final file = await _configFile();
+      final file = await _configFile(directory: directory);
       if (!await file.parent.exists()) {
         await file.parent.create(recursive: true);
       }

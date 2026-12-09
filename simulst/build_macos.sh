@@ -56,6 +56,20 @@ fi
 
 SHERPA_INCLUDE_DIR="${SHERPA_DIR}/sherpa-onnx/c-api"
 
+LLAMACPP_LIB=""
+for candidate in \
+  "${SCRIPT_DIR}/../llama/build/libllamacpp_nmt.dylib" \
+  "${SCRIPT_DIR}/../llama/flutter/llamacpp_nmt_macos/macos/libllamacpp_nmt.dylib"; do
+  if [ -f "${candidate}" ]; then
+    LLAMACPP_LIB="${candidate}"
+    break
+  fi
+done
+if [ -z "${LLAMACPP_LIB}" ]; then
+  echo "ERROR: libllamacpp_nmt.dylib not found. Build llama first: cd ../llama && ./build_macos.sh"
+  exit 1
+fi
+
 mkdir -p "${BUILD_DIR}"
 cd "${BUILD_DIR}"
 
@@ -63,6 +77,7 @@ cmake "${CSRC_DIR}" \
   -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
   -DSIMULST_BUILD_SHARED=ON \
   -DSIMULST_BUILD_TEST=ON \
+  -DLLAMACPP_LIB="${LLAMACPP_LIB}" \
   -DSHERPA_ONNX_C_API_LIB="${SHERPA_C_API_LIB}" \
   -DSHERPA_ONNX_INCLUDE_DIR="${SHERPA_INCLUDE_DIR}" \
   -DONNXRUNTIME_LIB="${ONNXRUNTIME_LIB}" \
@@ -77,6 +92,14 @@ if [ ! -f "${DYLIB}" ]; then
   echo "ERROR: build did not produce libsimulst.dylib"
   exit 1
 fi
+
+for dep_name in libllamacpp_nmt.dylib libsherpa-onnx-c-api.dylib libonnxruntime.dylib; do
+  DEP_LOAD=$(otool -L "${DYLIB}" | grep "${dep_name}" | head -1 | sed 's/ (.*//' | xargs || true)
+  if [[ -n "${DEP_LOAD}" ]] && [[ "${DEP_LOAD}" != @rpath/* ]] && [[ "${DEP_LOAD}" != @loader_path/* ]]; then
+    echo "Rewriting ${dep_name} load path -> @rpath/${dep_name}"
+    install_name_tool -change "${DEP_LOAD}" "@rpath/${dep_name}" "${DYLIB}"
+  fi
+done
 
 echo "Build succeeded: ${DYLIB}"
 ls -lh "${DYLIB}"

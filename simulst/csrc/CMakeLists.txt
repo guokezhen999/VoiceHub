@@ -28,29 +28,25 @@ set(KALDI_NATIVE_FBANK_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(KALDI_NATIVE_FBANK_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(kaldi_native_fbank)
 
-# ---- llama.cpp --------------------------------------------------------------
+# ---- llama.cpp (reuse shared llamacpp_nmt runtime) --------------------------
 set(LLAMA_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../llama/llama.cpp")
-if(NOT EXISTS "${LLAMA_CPP_DIR}/CMakeLists.txt")
-    message(FATAL_ERROR "llama.cpp not found at ${LLAMA_CPP_DIR}")
+if(NOT EXISTS "${LLAMA_CPP_DIR}/include/llama.h")
+    message(FATAL_ERROR "llama.cpp headers not found at ${LLAMA_CPP_DIR}")
 endif()
-if(APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
-    set(GGML_METAL ON CACHE BOOL "" FORCE)
-    set(GGML_METAL_EMBED_LIBRARY ON CACHE BOOL "" FORCE)
-    set(GGML_OPENMP OFF CACHE BOOL "" FORCE)
-else()
-    set(GGML_METAL OFF CACHE BOOL "" FORCE)
-    set(GGML_METAL_EMBED_LIBRARY OFF CACHE BOOL "" FORCE)
+if(NOT LLAMACPP_LIB)
+    find_library(LLAMACPP_LIB
+        NAMES llamacpp_nmt
+        HINTS ${CMAKE_CURRENT_SOURCE_DIR}/../../llama/build
+              ${CMAKE_CURRENT_SOURCE_DIR}/../../llama/flutter/llamacpp_nmt_macos/macos
+        NO_CMAKE_FIND_ROOT_PATH)
 endif()
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-add_subdirectory("${LLAMA_CPP_DIR}" _llama_build)
-
-# iOS: Disable ARC for llama.cpp Metal Objective-C files.
-if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  if(TARGET ggml-metal)
-    target_compile_options(ggml-metal PRIVATE "-fno-objc-arc")
-    message(STATUS "Disabled ARC for ggml-metal target (iOS)")
-  endif()
+if(NOT LLAMACPP_LIB)
+    message(FATAL_ERROR "llamacpp_nmt library not found. Build llama first.")
 endif()
+message(STATUS "simulst llamacpp_nmt lib: ${LLAMACPP_LIB}")
+add_library(llamacpp_nmt SHARED IMPORTED)
+set_target_properties(llamacpp_nmt PROPERTIES
+    IMPORTED_LOCATION "${LLAMACPP_LIB}")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
     if(NOT SHERPA_ONNX_LIB OR NOT SHERPA_ONNX_INCLUDE_DIR)
@@ -142,14 +138,16 @@ endif()
 
 target_include_directories(simulst
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../common/csrc"
     PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR}
     PRIVATE ${ONNXRUNTIME_INCLUDE_DIR}
     PRIVATE ${SHERPA_ONNX_INCLUDE_DIR}
     PRIVATE "${LLAMA_CPP_DIR}/include"
+    PRIVATE "${LLAMA_CPP_DIR}/ggml/include"
     PRIVATE "${kaldi_native_fbank_SOURCE_DIR}")
 
 target_link_libraries(simulst
-    PRIVATE llama
+    PRIVATE llamacpp_nmt
     PRIVATE kaldi-native-fbank-core
     PRIVATE ${SHERPA_LINK_LIBS}
     PRIVATE z)
@@ -180,7 +178,8 @@ if(SIMULST_BUILD_TEST)
     if(APPLE)
         set(_simulst_test_rpath
             "${CMAKE_BINARY_DIR}"
-            "${CMAKE_BINARY_DIR}/lib")
+            "${CMAKE_BINARY_DIR}/lib"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../../llama/build")
         list(APPEND _simulst_test_rpath
             "${SHERPA_ROOT}/flutter/sherpa_onnx_macos/macos")
         set_target_properties(${_simulst_test_target} PROPERTIES

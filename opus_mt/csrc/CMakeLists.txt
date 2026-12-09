@@ -133,6 +133,7 @@ endif()
 
 target_include_directories(opus_mt
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../common/csrc"
     PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR})
 
 target_link_libraries(opus_mt PRIVATE ${ONNXRUNTIME_TARGET})

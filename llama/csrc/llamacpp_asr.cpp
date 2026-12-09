@@ -89,6 +89,15 @@ std::string TokenToPiece(const llama_vocab* vocab, llama_token token) {
     return size > 0 ? std::string(buffer.data(), static_cast<size_t>(size)) : "";
 }
 
+struct ScopedLlamaBatch {
+    llama_batch batch;
+    ScopedLlamaBatch(int32_t n_tokens, int32_t embd, int32_t n_seq_max)
+        : batch(llama_batch_init(n_tokens, embd, n_seq_max)) {}
+    ~ScopedLlamaBatch() { llama_batch_free(batch); }
+    ScopedLlamaBatch(const ScopedLlamaBatch&) = delete;
+    ScopedLlamaBatch& operator=(const ScopedLlamaBatch&) = delete;
+};
+
 }  // namespace
 
 LlamaAsr::~LlamaAsr() {
@@ -267,6 +276,13 @@ std::string LlamaAsr::TranscribeBitmap(mtmd_bitmap* bitmap) {
     std::vector<std::string> pieces;
     std::vector<int64_t> tokens;
     int32_t generated = 0;
+    ScopedLlamaBatch batch_guard(1, 0, 1);
+    llama_batch& batch = batch_guard.batch;
+    batch.n_tokens = 1;
+    batch.n_seq_id[0] = 1;
+    batch.seq_id[0][0] = 0;
+    batch.logits[0] = true;
+
     for (; generated < config_.max_tokens; ++generated) {
         llama_token token = llama_sampler_sample(sampler_, ctx_, -1);
         if (llama_vocab_is_eog(vocab_, token)) break;
@@ -282,15 +298,9 @@ std::string LlamaAsr::TranscribeBitmap(mtmd_bitmap* bitmap) {
             utf8_pending.erase(0, complete_len);
         }
 
-        llama_batch batch = llama_batch_init(1, 0, 1);
-        batch.n_tokens = 1;
         batch.token[0] = token;
         batch.pos[0] = n_past++;
-        batch.n_seq_id[0] = 1;
-        batch.seq_id[0][0] = 0;
-        batch.logits[0] = true;
         result = llama_decode(ctx_, batch);
-        llama_batch_free(batch);
         if (result != 0) {
             error_ = "Failed to decode ASR token: " + std::to_string(result);
             return "";

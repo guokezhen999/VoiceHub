@@ -1,30 +1,83 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:voice_app/main.dart';
+import 'package:voice_app/ui/widgets/grid_menu_card.dart';
+import 'package:voice_app/ui/widgets/responsive_bilingual_text.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  group('GridMenuCard', () {
+    testWidgets('renders title, description, icon and invokes onTap',
+        (WidgetTester tester) async {
+      var tapped = false;
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 240,
+              height: 110,
+              child: GridMenuCard(
+                title: 'Speech Recognition',
+                description: 'Real-time local ASR',
+                icon: Icons.mic,
+                gradientColors: const [Colors.blue, Colors.indigo],
+                onTap: () => tapped = true,
+              ),
+            ),
+          ),
+        ),
+      );
 
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
+      expect(find.text('Speech Recognition'), findsOneWidget);
+      expect(find.text('Real-time local ASR'), findsOneWidget);
+      expect(find.byIcon(Icons.mic), findsNWidgets(2));
 
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+      await tester.tap(find.byType(GridMenuCard));
+      await tester.pumpAndSettle();
+
+      expect(tapped, isTrue);
+    });
+  });
+
+  group('ResponsiveBilingualText', () {
+    testWidgets('shows English only when width is below compact threshold',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 200,
+              child: ResponsiveBilingualText(
+                english: 'Translate',
+                chinese: '翻译',
+                compactWidthThreshold: 320,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Translate'), findsOneWidget);
+      expect(find.text('Translate (翻译)'), findsNothing);
+    });
+
+    testWidgets('shows bilingual text when width meets compact threshold',
+        (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              child: ResponsiveBilingualText(
+                english: 'Translate',
+                chinese: '翻译',
+                compactWidthThreshold: 320,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Translate (翻译)'), findsOneWidget);
+    });
   });
 }

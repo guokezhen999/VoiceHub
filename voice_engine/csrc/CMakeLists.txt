@@ -164,6 +164,7 @@ endif()
 
 target_include_directories(voice_engine
     PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../common/csrc"
     PRIVATE ${NLOHMANN_JSON_INCLUDE_DIR} ${SHERPA_INCLUDE_DIRS}
             ${LLAMACPP_INCLUDE_DIR})
 

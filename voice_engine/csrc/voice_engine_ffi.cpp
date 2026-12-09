@@ -1,11 +1,11 @@
 #include "voice_engine_ffi.h"
+#include "ffi_common.h"
 
 #ifdef __APPLE__
 #include <AudioToolbox/AudioToolbox.h>
 #endif
 
 #include <cstring>
-#include <exception>
 #include <memory>
 #include <string>
 
@@ -13,13 +13,9 @@
 #include "streaming_asr_pipeline.h"
 #include "voice_engine_config.h"
 
+VOICEHUB_FFI_DECLARE_ENGINE_ERROR_STATE(VoiceEngineFfiTag)
+
 namespace {
-
-thread_local std::string g_last_error;
-
-void SetError(const std::string& msg) {
-  g_last_error = msg;
-}
 
 #ifdef __APPLE__
 struct ExtAudioFileGuard {
@@ -30,13 +26,6 @@ struct ExtAudioFileGuard {
 };
 #endif
 
-// Copy a std::string to a heap C string the caller frees with voice_engine_free_string.
-const char* ToHeap(const std::string& s) {
-  char* buf = new char[s.size() + 1];
-  std::memcpy(buf, s.c_str(), s.size() + 1);
-  return buf;
-}
-
 }  // namespace
 
 struct VoiceEngineHandle {
@@ -44,10 +33,10 @@ struct VoiceEngineHandle {
 };
 
 VoiceEngineHandle* voice_engine_create(const char* json_config) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
     if (!json_config) {
-      SetError("json_config is null");
+      SetLastError("json_config is null");
       return nullptr;
     }
 
@@ -109,74 +98,50 @@ VoiceEngineHandle* voice_engine_create(const char* json_config) {
       cfg.max_pre_speech_samples = j.value("max_pre_speech_samples", 8000);
       cfg.max_post_speech_samples = j.value("max_post_speech_samples", 8000);
     } catch (const std::exception& e) {
-      SetError(std::string("invalid json config: ") + e.what());
+      SetLastError(std::string("invalid json config: ") + e.what());
       return nullptr;
     }
 
     auto handle = std::make_unique<VoiceEngineHandle>();
     if (!handle->pipeline.Init(cfg)) {
-      SetError(handle->pipeline.LastError());
+      SetLastError(handle->pipeline.LastError());
       return nullptr;
     }
     return handle.release();
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    return nullptr;
-  } catch (...) {
-    SetError("unknown C++ exception in voice_engine_create");
-    return nullptr;
-  }
+  VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 void voice_engine_accept_waveform(VoiceEngineHandle* handle,
                                   const float* samples, int32_t n) {
-  try {
+  VOICEHUB_FFI_TRY
     if (!handle) return;
     handle->pipeline.AcceptWaveform(samples, n);
-  } catch (const std::exception& e) {
-    SetError(e.what());
-  } catch (...) {
-    SetError("unknown C++ exception in voice_engine_accept_waveform");
-  }
+  VOICEHUB_FFI_CATCH_VOID()
 }
 
 const char* voice_engine_poll(VoiceEngineHandle* handle) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
     if (!handle) {
-      SetError("handle is null");
+      SetLastError("handle is null");
       return nullptr;
     }
-    return ToHeap(handle->pipeline.PollJson());
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    return nullptr;
-  } catch (...) {
-    SetError("unknown C++ exception in voice_engine_poll");
-    return nullptr;
-  }
+    return voicehub::ffi::AllocCString(handle->pipeline.PollJson());
+  VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 void voice_engine_flush(VoiceEngineHandle* handle) {
-  try {
+  VOICEHUB_FFI_TRY
     if (!handle) return;
     handle->pipeline.Flush();
-  } catch (const std::exception& e) {
-    SetError(e.what());
-  } catch (...) {
-    SetError("unknown C++ exception in voice_engine_flush");
-  }
+  VOICEHUB_FFI_CATCH_VOID()
 }
 
 void voice_engine_reset(VoiceEngineHandle* handle) {
-  try {
+  VOICEHUB_FFI_TRY
     if (!handle) return;
     handle->pipeline.Reset();
-  } catch (const std::exception& e) {
-    SetError(e.what());
-  } catch (...) {
-    SetError("unknown C++ exception in voice_engine_reset");
-  }
+  VOICEHUB_FFI_CATCH_VOID()
 }
 
 void voice_engine_destroy(VoiceEngineHandle* handle) {
@@ -186,23 +151,16 @@ void voice_engine_destroy(VoiceEngineHandle* handle) {
 }
 
 void voice_engine_free_string(const char* str) {
-  try {
-    delete[] str;
-  } catch (...) {}
+  voicehub::ffi::FreeCString(str);
 }
 
 const char* voice_engine_last_error() {
-  try {
-    if (g_last_error.empty()) return nullptr;
-    return g_last_error.c_str();
-  } catch (...) {
-    return nullptr;
-  }
+  return GetLastError();
 }
 
 float* voice_engine_decode_file(const char* path, int32_t* out_n) {
-  try {
-    g_last_error.clear();
+  VOICEHUB_FFI_TRY
+    ClearLastError();
     if (!path || !out_n) return nullptr;
     *out_n = 0;
 
@@ -259,22 +217,14 @@ float* voice_engine_decode_file(const char* path, int32_t* out_n) {
 
     if (allSamples.empty()) return nullptr;
 
-    *out_n = static_cast<int32_t>(allSamples.size());
     float* outSamples = new float[allSamples.size()];
     std::memcpy(outSamples, allSamples.data(), allSamples.size() * sizeof(float));
+    *out_n = static_cast<int32_t>(allSamples.size());
     return outSamples;
 #else
     return nullptr;
 #endif
-  } catch (const std::exception& e) {
-    SetError(e.what());
-    if (out_n) *out_n = 0;
-    return nullptr;
-  } catch (...) {
-    SetError("unknown C++ exception in voice_engine_decode_file");
-    if (out_n) *out_n = 0;
-    return nullptr;
-  }
+  VOICEHUB_FFI_CATCH_RETURN(nullptr)
 }
 
 void voice_engine_free_samples(float* samples) {

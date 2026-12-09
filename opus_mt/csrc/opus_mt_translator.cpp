@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <sstream>
@@ -13,6 +15,26 @@
 #include "onnxruntime_cxx_api.h"
 
 namespace opus_mt {
+namespace {
+
+bool OpusMtDebugEnabled() {
+#ifndef NDEBUG
+  return true;
+#else
+  const char* v = std::getenv("OPUS_MT_DEBUG");
+  return v && v[0] != '\0' && std::strcmp(v, "0") != 0;
+#endif
+}
+
+void OpusMtDebugLog(const char* fmt, ...) {
+  if (!OpusMtDebugEnabled()) return;
+  va_list args;
+  va_start(args, fmt);
+  std::vfprintf(stderr, fmt, args);
+  va_end(args);
+}
+
+}  // namespace
 
 // ---- Float16 I/O helpers --------------------------------------------------------
 
@@ -197,28 +219,28 @@ bool OpusMtTranslator::InitOnnx(const OpusMtConfig& config) {
   // onnx_->session_opts.EnableMemPattern();
 
   // Load encoder
-  fprintf(stderr, "[opus-mt] Loading encoder: %s\n", config.encoder_path.c_str());
+  OpusMtDebugLog("[opus-mt] Loading encoder: %s\n", config.encoder_path.c_str());
   try {
     onnx_->encoder_session = std::make_unique<Ort::Session>(
         onnx_->env, config.encoder_path.c_str(), onnx_->session_opts);
-    fprintf(stderr, "[opus-mt] Encoder loaded OK\n");
+    OpusMtDebugLog("[opus-mt] Encoder loaded OK\n");
   } catch (const Ort::Exception& e) {
     last_error_ = std::string("Failed to load encoder ONNX: ") + config.encoder_path +
                   " — " + e.what();
-    fprintf(stderr, "[opus-mt] Encoder load FAILED: %s\n", e.what());
+    OpusMtDebugLog("[opus-mt] Encoder load FAILED: %s\n", e.what());
     return false;
   }
 
   // Load decoder
-  fprintf(stderr, "[opus-mt] Loading decoder: %s\n", config.decoder_path.c_str());
+  OpusMtDebugLog("[opus-mt] Loading decoder: %s\n", config.decoder_path.c_str());
   try {
     onnx_->decoder_session = std::make_unique<Ort::Session>(
         onnx_->env, config.decoder_path.c_str(), onnx_->session_opts);
-    fprintf(stderr, "[opus-mt] Decoder loaded OK\n");
+    OpusMtDebugLog("[opus-mt] Decoder loaded OK\n");
   } catch (const Ort::Exception& e) {
     last_error_ = std::string("Failed to load decoder ONNX: ") + config.decoder_path +
                   " — " + e.what();
-    fprintf(stderr, "[opus-mt] Decoder load FAILED: %s\n", e.what());
+    OpusMtDebugLog("[opus-mt] Decoder load FAILED: %s\n", e.what());
     return false;
   }
 
@@ -275,15 +297,15 @@ bool OpusMtTranslator::InitOnnx(const OpusMtConfig& config) {
     if (!test_init.good()) {
       init_path = dir + "/decoder_model_init.onnx";
     }
-    fprintf(stderr, "[opus-mt] Loading init decoder: %s\n", init_path.c_str());
+    OpusMtDebugLog("[opus-mt] Loading init decoder: %s\n", init_path.c_str());
     try {
       onnx_->decoder_init_session = std::make_unique<Ort::Session>(
           onnx_->env, init_path.c_str(), onnx_->session_opts);
-      fprintf(stderr, "[opus-mt] Init decoder loaded OK\n");
+      OpusMtDebugLog("[opus-mt] Init decoder loaded OK\n");
     } catch (const Ort::Exception& e) {
       last_error_ = std::string("Failed to load init decoder: ") + init_path
                     + " — " + e.what();
-      fprintf(stderr, "[opus-mt] Init decoder load FAILED: %s\n", e.what());
+      OpusMtDebugLog("[opus-mt] Init decoder load FAILED: %s\n", e.what());
       return false;
     }
 
@@ -293,7 +315,7 @@ bool OpusMtTranslator::InitOnnx(const OpusMtConfig& config) {
     auto init_tensor_info = init_type_info.GetTensorTypeAndShapeInfo();
     if (init_tensor_info.GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT16) {
       onnx_->decoder_is_fp16 = true;
-      fprintf(stderr, "[opus-mt] Detected FP16 decoder I/O\n");
+      OpusMtDebugLog("[opus-mt] Detected FP16 decoder I/O\n");
     }
   }
 
@@ -643,8 +665,7 @@ std::vector<int32_t> OpusMtTranslator::GreedyDecode(
     size_t offset = (decoder_input_ids.size() - 1) * vocab_size;
     if (offset + vocab_size > logits.size()) break;
 
-    float* last_logits = logits.data() + offset;
-    Softmax(last_logits, vocab_size);
+    const float* last_logits = logits.data() + offset;
     int32_t next_token = Argmax(last_logits, vocab_size);
 
     generated_ids.push_back(next_token);
@@ -665,43 +686,43 @@ std::vector<int32_t> OpusMtTranslator::GreedyDecode(
 
 std::string OpusMtTranslator::Translate(std::string_view source_text) {
   if (!ready_) {
-    fprintf(stderr, "[opus-mt] Translate: translator not ready\n");
+    OpusMtDebugLog("[opus-mt] Translate: translator not ready\n");
     return R"({"text":"","encoder_ms":0.0,"decoder_ms":0.0,"decoder_tokens":0})";
   }
 
-  fprintf(stderr, "[opus-mt] Translate: \"%s\"\n", std::string(source_text).c_str());
+  OpusMtDebugLog("[opus-mt] Translate: \"%s\"\n", std::string(source_text).c_str());
 
   // Step 1: Tokenize (returns int32 IDs; convert to int64 for ONNX).
   auto input_ids_32 = tokenizer_.Encode(source_text,
                                          config_.bos_token_id,
                                          config_.eos_token_id);
   if (input_ids_32.empty()) {
-    fprintf(stderr, "[opus-mt] Tokenize: empty result\n");
+    OpusMtDebugLog("[opus-mt] Tokenize: empty result\n");
     return R"({"text":"","encoder_ms":0.0,"decoder_ms":0.0,"decoder_tokens":0})";
   }
   std::vector<int64_t> input_ids(input_ids_32.begin(), input_ids_32.end());
-  fprintf(stderr, "[opus-mt] Tokenized: %zu tokens\n", input_ids.size());
+  OpusMtDebugLog("[opus-mt] Tokenized: %zu tokens\n", input_ids.size());
 
   // Step 2: Build attention mask (int64 for ONNX).
   std::vector<int64_t> attention_mask(input_ids.size(), 1);
 
   // Step 3: Run encoder (timed).
-  fprintf(stderr, "[opus-mt] Running encoder...\n");
+  OpusMtDebugLog("[opus-mt] Running encoder...\n");
   auto t0 = std::chrono::high_resolution_clock::now();
   auto encoder_hidden_states = RunEncoder(input_ids, attention_mask);
   auto t1 = std::chrono::high_resolution_clock::now();
   if (encoder_hidden_states.empty()) {
-    fprintf(stderr, "[opus-mt] Encoder: empty result\n");
+    OpusMtDebugLog("[opus-mt] Encoder: empty result\n");
     return R"({"text":"","encoder_ms":0.0,"decoder_ms":0.0,"decoder_tokens":0})";
   }
-  fprintf(stderr, "[opus-mt] Encoder done, hidden states: %zu floats\n",
-          encoder_hidden_states.size());
+  OpusMtDebugLog("[opus-mt] Encoder done, hidden states: %zu floats\n",
+                 encoder_hidden_states.size());
 
   // Step 4: Greedy decode (timed).
-  fprintf(stderr, "[opus-mt] GreedyDecode...\n");
+  OpusMtDebugLog("[opus-mt] GreedyDecode...\n");
   auto output_ids = GreedyDecode(encoder_hidden_states, attention_mask);
   auto t2 = std::chrono::high_resolution_clock::now();
-  fprintf(stderr, "[opus-mt] Decode done, %zu output tokens\n", output_ids.size());
+  OpusMtDebugLog("[opus-mt] Decode done, %zu output tokens\n", output_ids.size());
 
   // Compute timing metrics.
   double encoder_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
@@ -737,18 +758,18 @@ std::string OpusMtTranslator::TranslateStreaming(
     void* user_data) {
 
   if (!ready_) {
-    fprintf(stderr, "[opus-mt] TranslateStreaming: translator not ready\n");
+    OpusMtDebugLog("[opus-mt] TranslateStreaming: translator not ready\n");
     return R"({"text":"","encoder_ms":0.0,"decoder_ms":0.0,"decoder_tokens":0})";
   }
 
-  fprintf(stderr, "[opus-mt] TranslateStreaming: \"%s\"\n", std::string(source_text).c_str());
+  OpusMtDebugLog("[opus-mt] TranslateStreaming: \"%s\"\n", std::string(source_text).c_str());
 
   // Step 1: Tokenize.
   auto input_ids_32 = tokenizer_.Encode(source_text,
                                          config_.bos_token_id,
                                          config_.eos_token_id);
   if (input_ids_32.empty()) {
-    fprintf(stderr, "[opus-mt] Tokenize: empty result\n");
+    OpusMtDebugLog("[opus-mt] Tokenize: empty result\n");
     return R"({"text":"","encoder_ms":0.0,"decoder_ms":0.0,"decoder_tokens":0})";
   }
   std::vector<int64_t> input_ids(input_ids_32.begin(), input_ids_32.end());
@@ -757,17 +778,17 @@ std::string OpusMtTranslator::TranslateStreaming(
   std::vector<int64_t> attention_mask(input_ids.size(), 1);
 
   // Step 3: Run encoder (timed).
-  fprintf(stderr, "[opus-mt] Running encoder...\n");
+  OpusMtDebugLog("[opus-mt] Running encoder...\n");
   auto t0 = std::chrono::high_resolution_clock::now();
   auto encoder_hidden_states = RunEncoder(input_ids, attention_mask);
   auto t1 = std::chrono::high_resolution_clock::now();
   if (encoder_hidden_states.empty()) {
-    fprintf(stderr, "[opus-mt] Encoder: empty result\n");
+    OpusMtDebugLog("[opus-mt] Encoder: empty result\n");
     return R"({"text":"","encoder_ms":0.0,"decoder_ms":0.0,"decoder_tokens":0})";
   }
 
   // Step 4: Greedy decode with per-token callbacks (timed).
-  fprintf(stderr, "[opus-mt] GreedyDecode (streaming)...\n");
+  OpusMtDebugLog("[opus-mt] GreedyDecode (streaming)...\n");
   onnx_->kv_cache_data.clear();
   onnx_->kv_cache_shapes.clear();
   onnx_->kv_cache_first_step = true;
@@ -784,8 +805,7 @@ std::string OpusMtTranslator::TranslateStreaming(
     size_t offset = (decoder_input_ids.size() - 1) * vocab_size;
     if (offset + vocab_size > logits.size()) break;
 
-    float* last_logits = logits.data() + offset;
-    Softmax(last_logits, vocab_size);
+    const float* last_logits = logits.data() + offset;
     int32_t next_token = Argmax(last_logits, vocab_size);
 
     output_ids.push_back(next_token);
@@ -805,7 +825,7 @@ std::string OpusMtTranslator::TranslateStreaming(
   }
 
   auto t2 = std::chrono::high_resolution_clock::now();
-  fprintf(stderr, "[opus-mt] Decode done, %zu output tokens\n", output_ids.size());
+  OpusMtDebugLog("[opus-mt] Decode done, %zu output tokens\n", output_ids.size());
 
   // Compute timing.
   double encoder_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();

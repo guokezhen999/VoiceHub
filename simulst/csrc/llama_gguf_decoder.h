@@ -1,15 +1,17 @@
 #ifndef LLAMA_GGUF_DECODER_H_
 #define LLAMA_GGUF_DECODER_H_
 
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
-struct llama_context;
-struct llama_model;
-struct llama_vocab;
+#include "llama.h"
 
 namespace simulst {
 
@@ -49,17 +51,38 @@ class LlamaGgufModel {
   const llama_vocab* vocab() const { return vocab_; }
   int32_t n_embd() const { return n_embd_; }
   int32_t n_vocab() const { return n_vocab_; }
-  const std::vector<float>& token_embd() const { return token_embd_; }
+  bool has_token_embd() const { return embd_data_ != nullptr || embd_fd_ >= 0; }
+
+  // On-demand single-row dequantization from mmap'd GGUF with bounded LRU/FIFO cache.
+  bool GetTokenEmbedding(int32_t token_id, float* out) const;
+  std::vector<float> GetTokenEmbedding(int32_t token_id) const;
 
  private:
+  static constexpr size_t kMaxCachedEmbdRows = 2048;
+
   LlamaGgufModel() = default;
   bool LoadTokenEmbdTable(const std::string& gguf_path, std::string* error);
+  void ReleaseTokenEmbd();
+  bool DequantizeRowLocked(int32_t token_id, float* out) const;
 
   llama_model* model_ = nullptr;
   const llama_vocab* vocab_ = nullptr;
   int32_t n_embd_ = 0;
   int32_t n_vocab_ = 0;
-  std::vector<float> token_embd_;
+
+  // On-demand GGUF token_embd.weight view (mmap or pread fallback).
+  int32_t embd_type_ = -1;
+  size_t embd_file_offset_ = 0;
+  size_t embd_row_bytes_ = 0;
+  size_t embd_total_bytes_ = 0;
+  void* embd_mmap_base_ = nullptr;
+  size_t embd_mmap_size_ = 0;
+  const uint8_t* embd_data_ = nullptr;
+  int embd_fd_ = -1;
+
+  mutable std::mutex embd_cache_mutex_;
+  mutable std::unordered_map<int32_t, std::vector<float>> embd_cache_;
+  mutable std::deque<int32_t> embd_cache_order_;
 };
 
 class LlamaGgufDecoder {
@@ -124,6 +147,8 @@ class LlamaGgufDecoder {
   std::shared_ptr<LlamaGgufModel> shared_model_;
   std::shared_ptr<LlamaGgufModel> owned_model_;
   llama_context* ctx_ = nullptr;
+  llama_batch single_token_batch_{};
+  bool has_single_token_batch_ = false;
 
   SpeechLlmMeta meta_;
   int32_t n_ctx_ = 8192;
