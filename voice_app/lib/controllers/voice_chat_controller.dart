@@ -59,6 +59,7 @@ class VoiceChatController extends ChangeNotifier {
   String? _modelName;
   String? _chatModelPath;
   String? _ttsModelPath;
+  String? _language;
   String? _error;
   String _partial = '';
   bool _speaking = false;
@@ -109,6 +110,7 @@ class VoiceChatController extends ChangeNotifier {
   }
 
   Future<void> start({
+    required String language,
     required ModelInfo asrModel,
     required ModelInfo chatModel,
     required ModelInfo ttsModel,
@@ -119,17 +121,26 @@ class VoiceChatController extends ChangeNotifier {
       _notify();
       return;
     }
-    if (_chatModelPath != null && _chatModelPath != chatModel.path) {
+    if (language.isEmpty ||
+        !asrModel.languages.contains(language) ||
+        !ttsModel.languages.contains(language)) {
+      _error = 'Select speech recognition and synthesis models for $language.';
+      _notify();
+      return;
+    }
+    if (_chatModelPath != chatModel.path || _language != language) {
       _resetConversation();
     }
     if (_ttsModelPath != ttsModel.path) _speakerId = 0;
     _chatModelPath = chatModel.path;
     _ttsModelPath = ttsModel.path;
+    _language = language;
     _modelName = chatModel.name;
     _error = null;
     _state = VoiceChatState.starting;
     final epoch = ++_epoch;
-    final opening = _starting = _open(epoch, asrModel, chatModel, ttsModel);
+    final opening =
+        _starting = _open(epoch, language, asrModel, chatModel, ttsModel);
     _notify();
 
     try {
@@ -141,8 +152,8 @@ class VoiceChatController extends ChangeNotifier {
     }
   }
 
-  Future<void> _open(int epoch, ModelInfo asrModel, ModelInfo chatModel,
-      ModelInfo ttsModel) async {
+  Future<void> _open(int epoch, String language, ModelInfo asrModel,
+      ModelInfo chatModel, ModelInfo ttsModel) async {
     final audio = _audio = _createAudio();
     final backend = audio.playbackBackend;
     if (!audio.supportsDuplex || backend == null) {
@@ -153,8 +164,9 @@ class VoiceChatController extends ChangeNotifier {
     }
     if (!_current(epoch)) return;
     await _chat.loadModel(chatModel,
-        systemPrompt: 'Respond briefly and conversationally in the language of '
-            'the user. Reply in plain text suitable for reading aloud.',
+        systemPrompt:
+            'Reply in $language. Keep replies brief and conversational, '
+            'using plain text suitable for reading aloud.',
         maxTokens: 256,
         enableThinking: false,
         requireCancellable: true);

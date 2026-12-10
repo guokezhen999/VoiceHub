@@ -7,6 +7,7 @@ import 'package:voice_app/services/cascade_history_store.dart';
 import 'package:voice_app/ui/widgets/audio_file_history_sheet.dart';
 import 'package:voice_app/ui/widgets/model_management_sheet.dart';
 import 'package:voice_app/ui/widgets/responsive_bilingual_text.dart';
+import 'package:voice_app/ui/widgets/responsive_layout.dart';
 
 class CascadeTranslationScreen extends StatefulWidget {
   final bool showPerfMetrics;
@@ -93,6 +94,8 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
   Widget build(BuildContext context) {
     final showPerfMetrics =
         widget.showPerfMetrics || MyHomePage.showPerfMetricsNotifier.value;
+    final hasPerfData = _controller.mtEncoderMs != null ||
+        _controller.ttsElapsedSec != null;
 
     return ListenableBuilder(
       listenable: _controller,
@@ -100,29 +103,65 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         return Scaffold(
           backgroundColor: const Color(0xFFF1F3F9),
           body: SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.all(16.0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildTitleCard(),
-                        const SizedBox(height: 16),
-                        _buildStepVisualizer(),
-                        const SizedBox(height: 16),
-                        _buildModelConfigurationCard(),
-                        const SizedBox(height: 16),
-                        _buildResultsCard(showPerfMetrics),
-                        const SizedBox(height: 24),
-                      ],
+            child: ResponsiveTwoColumnLayout(
+              sidebarRatio: 0.40,
+              leftColumnBuilder: (context, metrics) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildTitleCard(),
+                  const SizedBox(height: 14),
+                  _buildModelConfigurationCard(alwaysExpanded: true),
+                  if (showPerfMetrics && hasPerfData) ...[
+                    const SizedBox(height: 14),
+                    _buildPerfMetricsCard(),
+                  ],
+                  const SizedBox(height: 16),
+                ],
+              ),
+              rightColumnBuilder: (context, metrics) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildStepVisualizer(),
+                  const SizedBox(height: 14),
+                  Expanded(
+                    child: _buildResultsCard(
+                      showPerfMetrics: false,
+                      fillHeight: true,
                     ),
                   ),
-                ),
-                _buildMicControlPanel(),
-              ],
+                  const SizedBox(height: 14),
+                  _buildMicControlPanel(isCard: true),
+                ],
+              ),
+              singleColumnBuilder: (context, metrics) => Column(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.all(16.0),
+                      child: CenteredSingleColumn(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildTitleCard(),
+                            const SizedBox(height: 16),
+                            _buildStepVisualizer(),
+                            const SizedBox(height: 16),
+                            _buildModelConfigurationCard(alwaysExpanded: false),
+                            const SizedBox(height: 16),
+                            _buildResultsCard(
+                              showPerfMetrics: showPerfMetrics,
+                              fillHeight: false,
+                            ),
+                            const SizedBox(height: 24),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  _buildMicControlPanel(isCard: false),
+                ],
+              ),
             ),
           ),
         );
@@ -395,13 +434,14 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     );
   }
 
-  Widget _buildModelConfigurationCard() {
+  Widget _buildModelConfigurationCard({required bool alwaysExpanded}) {
     final filteredAsrs = _controller.filteredAsrModels;
     final filteredNmts = _controller.filteredNmtModels;
     final filteredLlms = _controller.filteredLlmModels;
     final filteredTtss = _controller.filteredTtsModels;
     final targetPair =
         '${_controller.selectedSourceLang}-${_controller.selectedTargetLang}';
+    final isExpanded = alwaysExpanded || _controller.isConfigExpanded;
 
     return Container(
       decoration: BoxDecoration(
@@ -420,7 +460,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: _controller.toggleConfigExpanded,
+            onTap: alwaysExpanded ? null : _controller.toggleConfigExpanded,
             child: Padding(
               padding: const EdgeInsets.all(16.0),
               child: Row(
@@ -428,28 +468,34 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                   const Icon(Icons.settings_outlined,
                       size: 20, color: Color(0xFF1E3C72)),
                   const SizedBox(width: 8),
-                  const Text(
-                    'Engine Model Settings',
-                    style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF2D3748)),
+                  const Expanded(
+                    child: Text(
+                      'Engine Model Settings',
+                      style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF2D3748)),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  const SizedBox(width: 6),
-                  Icon(
-                    _controller.isConfigExpanded
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    color: Colors.grey.shade600,
-                    size: 20,
-                  ),
-                  const Spacer(),
+                  if (!alwaysExpanded) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      _controller.isConfigExpanded
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      color: Colors.grey.shade600,
+                      size: 20,
+                    ),
+                  ],
+                  const SizedBox(width: 8),
                   _buildSetupIndicator(),
                 ],
               ),
             ),
           ),
-          if (_controller.isConfigExpanded) ...[
+          if (isExpanded) ...[
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
               child: Column(
@@ -838,7 +884,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     );
   }
 
-  List<Widget> _buildCascadeBubbles() {
+  List<Widget> _buildCascadeBubbles(double maxBubbleWidth) {
     final widgets = <Widget>[];
     final segments = _controller.cascadeSegments;
 
@@ -852,6 +898,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         mt: seg.mt,
         isLive: false,
         isTranslating: isTranslating,
+        maxBubbleWidth: maxBubbleWidth,
       ));
     }
 
@@ -861,6 +908,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         mt: '',
         isLive: true,
         isTranslating: false,
+        maxBubbleWidth: maxBubbleWidth,
       ));
     }
 
@@ -872,6 +920,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     required String mt,
     required bool isLive,
     required bool isTranslating,
+    required double maxBubbleWidth,
   }) {
     const bg = Color(0xFFE8EEF7);
     const border = Color(0xFFC5D4EA);
@@ -882,7 +931,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
         alignment: Alignment.centerLeft,
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxWidth: MediaQuery.of(context).size.width * 0.85,
+            maxWidth: maxBubbleWidth,
           ),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
@@ -942,10 +991,130 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
     );
   }
 
-  Widget _buildResultsCard(bool showPerfMetrics) {
+  Widget _buildPerfMetricsCard() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Performance Metrics',
+            style: TextStyle(
+                fontSize: 13,
+                color: Color(0xFF2D3748),
+                fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 8),
+          _buildPerfMetricsInner(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPerfMetricsInner() {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.indigo.shade50.withOpacity(0.3),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.indigo.shade50),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (_controller.mtEncoderMs != null) ...[
+            Text(
+              'Translation (MT):\n'
+              ' - Input Tokens: ${_controller.mtInputTokens ?? "N/A"}\n'
+              ' - Prompt Time: ${_controller.mtEncoderMs!.toStringAsFixed(1)} ms\n'
+              ' - Output Tokens: ${_controller.mtDecoderTokens ?? "N/A"}\n'
+              ' - Decode Speed: ${_controller.mtDecoderTokensPerSec?.toStringAsFixed(1) ?? "N/A"} tok/s',
+              style: TextStyle(
+                  fontSize: 11,
+                  fontFamily: 'monospace',
+                  color: Colors.indigo.shade900),
+            ),
+          ],
+          if (_controller.mtEncoderMs != null &&
+              _controller.ttsElapsedSec != null)
+            const Divider(height: 12, color: Colors.black12),
+          if (_controller.ttsElapsedSec != null) ...[
+            Text(
+              'Speech Synthesis (TTS):\n'
+              ' - Elapsed Time: ${_controller.ttsElapsedSec!.toStringAsFixed(3)} s\n'
+              ' - Audio Duration: ${_controller.ttsAudioDurationSec!.toStringAsFixed(3)} s\n'
+              ' - RTF (Real-Time Factor): ${_controller.ttsRtf!.toStringAsFixed(3)}',
+              style: TextStyle(
+                  fontSize: 11,
+                  fontFamily: 'monospace',
+                  color: Colors.indigo.shade900),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildResultsCard({
+    required bool showPerfMetrics,
+    required bool fillHeight,
+  }) {
     final segments = _controller.cascadeSegments;
     final hasAnyText =
         segments.isNotEmpty || _controller.currentAsrResult.isNotEmpty;
+
+    final bubblesBox = Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      constraints: fillHeight ? null : const BoxConstraints(minHeight: 100),
+      decoration: BoxDecoration(
+        color: Colors.grey.shade50,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: Colors.grey.shade200),
+      ),
+      child: !hasAnyText
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 20),
+                child: Text(
+                  _controller.isRecording
+                      ? 'Listening...\n(正在倾听中...)'
+                      : '暂无识别与翻译记录\n点击底部麦克风开始说话',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                      fontSize: 13, color: Colors.grey.shade500, height: 1.5),
+                ),
+              ),
+            )
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final maxBubbleWidth =
+                    (constraints.maxWidth * 0.88).clamp(200.0, 680.0);
+                final content = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: _buildCascadeBubbles(maxBubbleWidth),
+                );
+                if (fillHeight) {
+                  return SingleChildScrollView(
+                    physics: const BouncingScrollPhysics(),
+                    child: content,
+                  );
+                }
+                return content;
+              },
+            ),
+    );
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -994,38 +1163,9 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
             ],
           ),
           const SizedBox(height: 8),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            constraints: const BoxConstraints(minHeight: 100),
-            decoration: BoxDecoration(
-              color: Colors.grey.shade50,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.grey.shade200),
-            ),
-            child: !hasAnyText
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 20),
-                      child: Text(
-                        _controller.isRecording
-                            ? 'Listening...\n(正在倾听中...)'
-                            : '暂无识别与翻译记录\n点击底部麦克风开始说话',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                            fontSize: 13,
-                            color: Colors.grey.shade500,
-                            height: 1.5),
-                      ),
-                    ),
-                  )
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: _buildCascadeBubbles(),
-                  ),
-          ),
-          const SizedBox(height: 12),
-          if (showPerfMetrics &&
+          if (fillHeight) Expanded(child: bubblesBox) else bubblesBox,
+          if (!fillHeight &&
+              showPerfMetrics &&
               (_controller.mtEncoderMs != null ||
                   _controller.ttsElapsedSec != null)) ...[
             const SizedBox(height: 16),
@@ -1035,54 +1175,14 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                     color: Colors.grey,
                     fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: Colors.indigo.shade50.withOpacity(0.3),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.indigo.shade50),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_controller.mtEncoderMs != null) ...[
-                    Text(
-                      'Translation (MT):\n'
-                      ' - Input Tokens: ${_controller.mtInputTokens ?? "N/A"}\n'
-                      ' - Prompt Time: ${_controller.mtEncoderMs!.toStringAsFixed(1)} ms\n'
-                      ' - Output Tokens: ${_controller.mtDecoderTokens ?? "N/A"}\n'
-                      ' - Decode Speed: ${_controller.mtDecoderTokensPerSec?.toStringAsFixed(1) ?? "N/A"} tok/s',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                          color: Colors.indigo.shade900),
-                    ),
-                  ],
-                  if (_controller.mtEncoderMs != null &&
-                      _controller.ttsElapsedSec != null)
-                    const Divider(height: 12, color: Colors.black12),
-                  if (_controller.ttsElapsedSec != null) ...[
-                    Text(
-                      'Speech Synthesis (TTS):\n'
-                      ' - Elapsed Time: ${_controller.ttsElapsedSec!.toStringAsFixed(3)} s\n'
-                      ' - Audio Duration: ${_controller.ttsAudioDurationSec!.toStringAsFixed(3)} s\n'
-                      ' - RTF (Real-Time Factor): ${_controller.ttsRtf!.toStringAsFixed(3)}',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontFamily: 'monospace',
-                          color: Colors.indigo.shade900),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+            _buildPerfMetricsInner(),
           ],
         ],
       ),
     );
   }
 
-  Widget _buildMicControlPanel() {
+  Widget _buildMicControlPanel({required bool isCard}) {
     final segments = _controller.cascadeSegments;
     final hasAny =
         segments.isNotEmpty || _controller.currentAsrResult.isNotEmpty;
@@ -1094,11 +1194,12 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
       decoration: BoxDecoration(
         color: Colors.white,
+        borderRadius: isCard ? BorderRadius.circular(20) : null,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.06),
-            blurRadius: 12,
-            offset: const Offset(0, -2),
+            color: Colors.black.withOpacity(isCard ? 0.04 : 0.06),
+            blurRadius: isCard ? 10 : 12,
+            offset: isCard ? const Offset(0, 4) : const Offset(0, -2),
           ),
         ],
       ),

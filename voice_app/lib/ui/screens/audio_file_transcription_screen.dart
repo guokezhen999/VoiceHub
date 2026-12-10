@@ -6,6 +6,7 @@ import 'package:voice_app/controllers/audio_file_transcription_controller.dart';
 import 'package:voice_app/models/model_manager.dart';
 import 'package:voice_app/ui/widgets/audio_file_history_sheet.dart';
 import 'package:voice_app/ui/widgets/responsive_bilingual_text.dart';
+import 'package:voice_app/ui/widgets/responsive_layout.dart';
 import 'package:voice_app/ui/widgets/subtitle_export_helper.dart';
 
 class AudioFileTranscriptionScreen extends StatefulWidget {
@@ -131,26 +132,50 @@ class _AudioFileTranscriptionScreenState
       listenable: _controller,
       builder: (context, _) {
         return Scaffold(
+          backgroundColor: const Color(0xFFF1F3F9),
           body: SafeArea(
             child: _controller.loadingModels
                 ? const Center(child: CircularProgressIndicator())
-                : SingleChildScrollView(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
+                : ResponsiveTwoColumnLayout(
+                    sidebarRatio: 0.40,
+                    leftColumnBuilder: (context, metrics) => Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         _buildTitleCard(),
-                        const SizedBox(height: 16),
-                        _buildConfigurationAccordion(),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 14),
+                        _buildConfigurationAccordion(alwaysExpanded: true),
+                        const SizedBox(height: 14),
                         _buildFileAndProcessingCard(),
-                        const SizedBox(height: 16),
                         if (_controller.asrTimeSec != null) ...[
+                          const SizedBox(height: 14),
                           _buildStatsCard(),
-                          const SizedBox(height: 16),
                         ],
-                        _buildSubtitlesCard(),
+                        const SizedBox(height: 16),
                       ],
+                    ),
+                    rightColumnBuilder: (context, metrics) =>
+                        _buildSubtitlesCard(fillHeight: true),
+                    singleColumnBuilder: (context, metrics) =>
+                        SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: CenteredSingleColumn(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildTitleCard(),
+                            const SizedBox(height: 16),
+                            _buildConfigurationAccordion(alwaysExpanded: false),
+                            const SizedBox(height: 16),
+                            _buildFileAndProcessingCard(),
+                            const SizedBox(height: 16),
+                            if (_controller.asrTimeSec != null) ...[
+                              _buildStatsCard(),
+                              const SizedBox(height: 16),
+                            ],
+                            _buildSubtitlesCard(fillHeight: false),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
           ),
@@ -222,13 +247,254 @@ class _AudioFileTranscriptionScreenState
     );
   }
 
-  Widget _buildConfigurationAccordion() {
+  Widget _buildConfigurationAccordion({required bool alwaysExpanded}) {
     final filteredAsrs = _controller.filteredAsrs;
     final filteredNmts = _controller.filteredNmts;
     final allLlms = _controller.allLlmModels;
 
+    final bodyContent = Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Source Language (ASR)',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey,
+                            fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    _buildLanguageDropdown(
+                      value: _controller.selectedSourceLang,
+                      onChanged: (val) {
+                        if (val != null) {
+                          _controller.setSourceLanguage(val);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Target Language (MT)',
+                        style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.grey,
+                            fontWeight: FontWeight.bold)),
+                    const SizedBox(height: 6),
+                    _buildLanguageDropdown(
+                      value: _controller.selectedTargetLang,
+                      onChanged: (val) {
+                        if (val != null) {
+                          _controller.setTargetLanguage(val);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const Text('ASR Speech Recognition Model',
+              style: TextStyle(
+                  fontSize: 12,
+                  color: Colors.grey,
+                  fontWeight: FontWeight.bold)),
+          const SizedBox(height: 6),
+          DropdownButtonFormField<ModelInfo>(
+            decoration: InputDecoration(
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+              filled: true,
+              fillColor: Colors.grey.shade50,
+            ),
+            isExpanded: true,
+            value: filteredAsrs.contains(_controller.selectedAsrModel)
+                ? _controller.selectedAsrModel
+                : null,
+            hint: const Text('Select ASR Model'),
+            items: filteredAsrs.map((m) {
+              return DropdownMenuItem(
+                value: m,
+                child: Text(m.name, overflow: TextOverflow.ellipsis),
+              );
+            }).toList(),
+            onChanged: _controller.setAsrModel,
+          ),
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Enable Translation',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14)),
+            subtitle: const Text('Translate subtitle segments streamingly'),
+            value: _controller.enableTranslation,
+            onChanged: _controller.setEnableTranslation,
+            secondary:
+                const Icon(Icons.g_translate_rounded, color: Colors.indigo),
+          ),
+          if (_controller.enableTranslation) ...[
+            const Divider(),
+            const Text('Translation Engine',
+                style: TextStyle(
+                    fontSize: 12,
+                    color: Colors.grey,
+                    fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6),
+            SegmentedButton<String>(
+              segments: const [
+                ButtonSegment(
+                    value: 'llm',
+                    label: Text('Llama LLM'),
+                    icon: Icon(Icons.psychology_rounded)),
+                ButtonSegment(
+                    value: 'nmt',
+                    label: Text('Opus MT'),
+                    icon: Icon(Icons.translate_rounded)),
+              ],
+              selected: {_controller.mtMode},
+              onSelectionChanged: (selection) {
+                _controller.setMtMode(selection.first);
+              },
+            ),
+            const SizedBox(height: 12),
+            if (_controller.mtMode == 'nmt') ...[
+              const Text('Opus NMT Model',
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.grey,
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<ModelInfo>(
+                decoration: InputDecoration(
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  filled: true,
+                  fillColor: Colors.grey.shade50,
+                ),
+                isExpanded: true,
+                value: filteredNmts.contains(_controller.selectedNmtModel)
+                    ? _controller.selectedNmtModel
+                    : null,
+                hint: const Text('Select Opus Model'),
+                items: filteredNmts.map((m) {
+                  return DropdownMenuItem(
+                    value: m,
+                    child: Text(m.name, overflow: TextOverflow.ellipsis),
+                  );
+                }).toList(),
+                onChanged: _controller.setNmtModel,
+              ),
+            ] else ...[
+              const Text('Llama GGUF Model',
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: Colors.grey,
+                      fontWeight: FontWeight.bold)),
+              const SizedBox(height: 6),
+              DropdownButtonFormField<ModelInfo>(
+                decoration: InputDecoration(
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                  filled: true,
+                  fillColor: Colors.grey.shade50,
+                ),
+                isExpanded: true,
+                value: allLlms.contains(_controller.selectedLlmModel)
+                    ? _controller.selectedLlmModel
+                    : null,
+                hint: const Text('Select LLM Model'),
+                items: allLlms.map((m) {
+                  return DropdownMenuItem(
+                    value: m,
+                    child: Text(m.name, overflow: TextOverflow.ellipsis),
+                  );
+                }).toList(),
+                onChanged: _controller.setLlmModel,
+              ),
+            ],
+          ],
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: _controller.isAsrInitialized
+                        ? Colors.green.shade600
+                        : const Color(0xFF1E3C72),
+                    foregroundColor: Colors.white,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                  ),
+                  onPressed: _controller.isProcessing
+                      ? null
+                      : (_controller.isAsrInitialized
+                          ? _releaseModels
+                          : _initializeModels),
+                  icon: Icon(_controller.isAsrInitialized
+                      ? Icons.check_circle_rounded
+                      : Icons.cloud_download_rounded),
+                  label: Text(
+                    _controller.isAsrInitialized
+                        ? 'Models Loaded (Tap to Release)'
+                        : 'Load & Initialize Models',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+
+    if (alwaysExpanded) {
+      return Card(
+        elevation: 2,
+        margin: EdgeInsets.zero,
+        color: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        child: Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const ListTile(
+                leading: Icon(Icons.settings_outlined, color: Colors.indigo),
+                title: Text(
+                  'Engine and Model Configurations',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                ),
+              ),
+              const Divider(height: 1),
+              const SizedBox(height: 4),
+              bodyContent,
+            ],
+          ),
+        ),
+      );
+    }
+
     return Card(
       elevation: 3,
+      color: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       child: ExpansionPanelList(
         elevation: 0,
@@ -249,222 +515,7 @@ class _AudioFileTranscriptionScreenState
                 ),
               );
             },
-            body: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('Source Language (ASR)',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey,
-                                    fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 6),
-                            _buildLanguageDropdown(
-                              value: _controller.selectedSourceLang,
-                              onChanged: (val) {
-                                if (val != null) {
-                                  _controller.setSourceLanguage(val);
-                                }
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('Target Language (MT)',
-                                style: TextStyle(
-                                    fontSize: 12,
-                                    color: Colors.grey,
-                                    fontWeight: FontWeight.bold)),
-                            const SizedBox(height: 6),
-                            _buildLanguageDropdown(
-                              value: _controller.selectedTargetLang,
-                              onChanged: (val) {
-                                if (val != null) {
-                                  _controller.setTargetLanguage(val);
-                                }
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  const Text('ASR Speech Recognition Model',
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.grey,
-                          fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6),
-                  DropdownButtonFormField<ModelInfo>(
-                    decoration: InputDecoration(
-                      contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                      border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12)),
-                      filled: true,
-                      fillColor: Colors.grey.shade50,
-                    ),
-                    isExpanded: true,
-                    value: filteredAsrs.contains(_controller.selectedAsrModel)
-                        ? _controller.selectedAsrModel
-                        : null,
-                    hint: const Text('Select ASR Model'),
-                    items: filteredAsrs.map((m) {
-                      return DropdownMenuItem(
-                        value: m,
-                        child: Text(m.name, overflow: TextOverflow.ellipsis),
-                      );
-                    }).toList(),
-                    onChanged: _controller.setAsrModel,
-                  ),
-                  const SizedBox(height: 12),
-                  SwitchListTile(
-                    title: const Text('Enable Translation',
-                        style: TextStyle(
-                            fontWeight: FontWeight.bold, fontSize: 14)),
-                    subtitle:
-                        const Text('Translate subtitle segments streamingly'),
-                    value: _controller.enableTranslation,
-                    onChanged: _controller.setEnableTranslation,
-                    secondary:
-                        const Icon(Icons.g_translate_rounded, color: Colors.indigo),
-                  ),
-                  if (_controller.enableTranslation) ...[
-                    const Divider(),
-                    const Text('Translation Engine',
-                        style: TextStyle(
-                            fontSize: 12,
-                            color: Colors.grey,
-                            fontWeight: FontWeight.bold)),
-                    const SizedBox(height: 6),
-                    SegmentedButton<String>(
-                      segments: const [
-                        ButtonSegment(
-                            value: 'llm',
-                            label: Text('Llama LLM'),
-                            icon: Icon(Icons.psychology_rounded)),
-                        ButtonSegment(
-                            value: 'nmt',
-                            label: Text('Opus MT'),
-                            icon: Icon(Icons.translate_rounded)),
-                      ],
-                      selected: {_controller.mtMode},
-                      onSelectionChanged: (selection) {
-                        _controller.setMtMode(selection.first);
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    if (_controller.mtMode == 'nmt') ...[
-                      const Text('Opus NMT Model',
-                          style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey,
-                              fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 6),
-                      DropdownButtonFormField<ModelInfo>(
-                        decoration: InputDecoration(
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          filled: true,
-                          fillColor: Colors.grey.shade50,
-                        ),
-                        isExpanded: true,
-                        value:
-                            filteredNmts.contains(_controller.selectedNmtModel)
-                                ? _controller.selectedNmtModel
-                                : null,
-                        hint: const Text('Select Opus Model'),
-                        items: filteredNmts.map((m) {
-                          return DropdownMenuItem(
-                            value: m,
-                            child:
-                                Text(m.name, overflow: TextOverflow.ellipsis),
-                          );
-                        }).toList(),
-                        onChanged: _controller.setNmtModel,
-                      ),
-                    ] else ...[
-                      const Text('Llama GGUF Model',
-                          style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey,
-                              fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 6),
-                      DropdownButtonFormField<ModelInfo>(
-                        decoration: InputDecoration(
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(12)),
-                          filled: true,
-                          fillColor: Colors.grey.shade50,
-                        ),
-                        isExpanded: true,
-                        value: allLlms.contains(_controller.selectedLlmModel)
-                            ? _controller.selectedLlmModel
-                            : null,
-                        hint: const Text('Select LLM Model'),
-                        items: allLlms.map((m) {
-                          return DropdownMenuItem(
-                            value: m,
-                            child:
-                                Text(m.name, overflow: TextOverflow.ellipsis),
-                          );
-                        }).toList(),
-                        onChanged: _controller.setLlmModel,
-                      ),
-                    ],
-                  ],
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: _controller.isAsrInitialized
-                                ? Colors.green.shade600
-                                : const Color(0xFF1E3C72),
-                            foregroundColor: Colors.white,
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(10)),
-                          ),
-                          onPressed: _controller.isProcessing
-                              ? null
-                              : (_controller.isAsrInitialized
-                                  ? _releaseModels
-                                  : _initializeModels),
-                          icon: Icon(_controller.isAsrInitialized
-                              ? Icons.check_circle_rounded
-                              : Icons.cloud_download_rounded),
-                          label: Text(
-                            _controller.isAsrInitialized
-                                ? 'Models Loaded (Tap to Release)'
-                                : 'Load & Initialize Models',
-                            style: const TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
+            body: bodyContent,
           ),
         ],
       ),
@@ -860,12 +911,136 @@ class _AudioFileTranscriptionScreenState
     );
   }
 
-  Widget _buildSubtitlesCard() {
+  Widget _buildSubtitlesCard({required bool fillHeight}) {
     final subtitles = _controller.subtitles;
 
+    final listContent = subtitles.isEmpty
+        ? Container(
+            height: fillHeight ? null : 200,
+            alignment: Alignment.center,
+            child: Text(
+              _controller.isProcessing
+                  ? 'Analyzing and generating subtitles...'
+                  : 'No subtitles generated yet.',
+              style: const TextStyle(color: Colors.grey, fontSize: 13),
+            ),
+          )
+        : Container(
+            constraints:
+                fillHeight ? null : const BoxConstraints(maxHeight: 450),
+            child: ListView.builder(
+              controller: _subtitlesScrollController,
+              shrinkWrap: false,
+              physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics()),
+              itemCount: subtitles.length,
+              itemBuilder: (context, index) {
+                final seg = subtitles[index];
+                final isCurrent = _controller.currentPlayingIndex == index;
+
+                return GestureDetector(
+                  onTap: () => _controller.seekToSegment(seg),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    margin: const EdgeInsets.symmetric(vertical: 4),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: isCurrent
+                          ? Colors.indigo.withOpacity(0.08)
+                          : Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color:
+                            isCurrent ? Colors.indigo : Colors.grey.shade200,
+                        width: isCurrent ? 1.5 : 1,
+                      ),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Colors.grey.shade200,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '#${seg.index}',
+                                style: const TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.bold,
+                                    color: Colors.black54),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${seg.formatTime(seg.start)} --> ${seg.formatTime(seg.end)}',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color:
+                                      isCurrent ? Colors.indigo : Colors.grey,
+                                  fontWeight: isCurrent
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const Icon(Icons.play_arrow_rounded,
+                                size: 16, color: Colors.grey),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          seg.originalText,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: isCurrent
+                                ? FontWeight.w600
+                                : FontWeight.normal,
+                            color: isCurrent
+                                ? Colors.indigo.shade900
+                                : Colors.black87,
+                          ),
+                        ),
+                        if (seg.translatedText.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            seg.translatedText,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontStyle: FontStyle.italic,
+                              color: isCurrent
+                                  ? Colors.indigo.shade700
+                                  : Colors.indigo.shade400,
+                            ),
+                          ),
+                        ] else if (_controller.enableTranslation) ...[
+                          const SizedBox(height: 4),
+                          const SizedBox(
+                            height: 10,
+                            width: 10,
+                            child: CircularProgressIndicator(
+                                strokeWidth: 1.5, color: Colors.indigo),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          );
+
     return Card(
-      elevation: 3,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      elevation: 2,
+      margin: fillHeight ? EdgeInsets.zero : null,
+      color: Colors.white,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -953,7 +1128,8 @@ class _AudioFileTranscriptionScreenState
               ],
             ),
             const Divider(),
-            if (_controller.selectedFilePath != null && subtitles.isNotEmpty) ...[
+            if (_controller.selectedFilePath != null &&
+                subtitles.isNotEmpty) ...[
               Container(
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
@@ -1035,126 +1211,7 @@ class _AudioFileTranscriptionScreenState
               ),
               const SizedBox(height: 12),
             ],
-            if (subtitles.isEmpty)
-              Container(
-                height: 200,
-                alignment: Alignment.center,
-                child: Text(
-                  _controller.isProcessing
-                      ? 'Analyzing and generating subtitles...'
-                      : 'No subtitles generated yet.',
-                  style: const TextStyle(color: Colors.grey, fontSize: 13),
-                ),
-              )
-            else
-              Container(
-                constraints: const BoxConstraints(maxHeight: 450),
-                child: ListView.builder(
-                  controller: _subtitlesScrollController,
-                  shrinkWrap: false,
-                  physics: const BouncingScrollPhysics(
-                      parent: AlwaysScrollableScrollPhysics()),
-                  itemCount: subtitles.length,
-                  itemBuilder: (context, index) {
-                    final seg = subtitles[index];
-                    final isCurrent = _controller.currentPlayingIndex == index;
-
-                    return GestureDetector(
-                      onTap: () => _controller.seekToSegment(seg),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        margin: const EdgeInsets.symmetric(vertical: 4),
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: isCurrent
-                              ? Colors.indigo.withOpacity(0.08)
-                              : Colors.white,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: isCurrent
-                                ? Colors.indigo
-                                : Colors.grey.shade200,
-                            width: isCurrent ? 1.5 : 1,
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(
-                                    color: Colors.grey.shade200,
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    '#${seg.index}',
-                                    style: const TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.bold,
-                                        color: Colors.black54),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  '${seg.formatTime(seg.start)} --> ${seg.formatTime(seg.end)}',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    color:
-                                        isCurrent ? Colors.indigo : Colors.grey,
-                                    fontWeight: isCurrent
-                                        ? FontWeight.bold
-                                        : FontWeight.normal,
-                                  ),
-                                ),
-                                const Spacer(),
-                                const Icon(Icons.play_arrow_rounded,
-                                    size: 16, color: Colors.grey),
-                              ],
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              seg.originalText,
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: isCurrent
-                                    ? FontWeight.w600
-                                    : FontWeight.normal,
-                                color: isCurrent
-                                    ? Colors.indigo.shade900
-                                    : Colors.black87,
-                              ),
-                            ),
-                            if (seg.translatedText.isNotEmpty) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                seg.translatedText,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontStyle: FontStyle.italic,
-                                  color: isCurrent
-                                      ? Colors.indigo.shade700
-                                      : Colors.indigo.shade400,
-                                ),
-                              ),
-                            ] else if (_controller.enableTranslation) ...[
-                              const SizedBox(height: 4),
-                              const SizedBox(
-                                height: 10,
-                                width: 10,
-                                child: CircularProgressIndicator(
-                                    strokeWidth: 1.5, color: Colors.indigo),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
+            if (fillHeight) Expanded(child: listContent) else listContent,
             if (_controller.isProcessing &&
                 _controller.partialText.isNotEmpty) ...[
               const SizedBox(height: 8),

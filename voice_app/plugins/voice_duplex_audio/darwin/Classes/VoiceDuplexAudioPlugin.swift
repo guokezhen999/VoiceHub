@@ -2,6 +2,7 @@ import AVFoundation
 #if os(iOS)
 import Flutter
 #else
+import CoreAudio
 import FlutterMacOS
 #endif
 
@@ -121,7 +122,14 @@ public final class VoiceDuplexAudioPlugin: NSObject, FlutterPlugin {
       let pipe = try DuplexCapturePipe(id: id, format: format) { [weak self, weak newGraph] event in
         guard let self else { return }
         switch event {
-        case .pcm(let data): self.send("pcm", owner: owner, id: id, values: ["data": FlutterStandardTypedData(bytes: data)])
+        case .pcm(let data):
+          #if DEBUG && os(macOS)
+          if let newGraph, !newGraph.loggedFirstPCM {
+            newGraph.loggedFirstPCM = true
+            NSLog("VoiceHub duplex: microphone PCM flowing, AEC=\(newGraph.engine.inputNode.isVoiceProcessingEnabled)")
+          }
+          #endif
+          self.send("pcm", owner: owner, id: id, values: ["data": FlutterStandardTypedData(bytes: data)])
         case .ended(let message): self.send("captureEnded", owner: owner, id: id, values: ["error": message as Any? ?? NSNull()])
         case .failed(let message):
           if self.graph === newGraph { self.shutDown(message) }
@@ -136,9 +144,14 @@ public final class VoiceDuplexAudioPlugin: NSObject, FlutterPlugin {
     graph = newGraph
     newGraph.engine.attach(newGraph.player)
     newGraph.engine.connect(newGraph.player, to: newGraph.engine.mainMixerNode, format: DuplexPlayback.format)
+    #if os(macOS)
+    observe(newGraph)
+    #endif
     newGraph.engine.prepare()
     try newGraph.engine.start()
+    #if os(iOS)
     observe(newGraph)
+    #endif
     try schedulePlayback()
   }
 
@@ -249,16 +262,27 @@ public final class VoiceDuplexAudioPlugin: NSObject, FlutterPlugin {
 
   private func observe(_ graph: DuplexGraph) {
     let center = NotificationCenter.default
+    observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: graph.engine, queue: nil) { [weak self, weak graph] _ in
+      DispatchQueue.main.async {
+        guard let self, let graph, self.graph === graph else { return }
+        #if os(macOS)
+        do {
+          if try self.keepCaptureAfterConfigurationChange(graph) { return }
+        } catch {
+          self.shutDown("Could not restart microphone audio: \(error.localizedDescription)", interrupted: true)
+          return
+        }
+        #endif
+        self.interruptAudio()
+      }
+    })
+    #if os(iOS)
     let interrupted = { [weak self, weak graph] in
       DispatchQueue.main.async {
         guard let self, let graph, self.graph === graph else { return }
-        self.shutDown("Audio route changed or audio was interrupted. Please try again.", interrupted: true)
+        self.interruptAudio()
       }
     }
-    observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: graph.engine, queue: nil) { _ in
-      interrupted()
-    })
-    #if os(iOS)
     let session = AVAudioSession.sharedInstance()
     observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
       if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
@@ -279,6 +303,33 @@ public final class VoiceDuplexAudioPlugin: NSObject, FlutterPlugin {
     #endif
   }
 
+  #if os(macOS)
+  private func keepCaptureAfterConfigurationChange(_ graph: DuplexGraph) throws -> Bool {
+    guard let capture = graph.capture else { return false }
+    let currentRoute = DuplexDeviceRoute.current
+    #if DEBUG
+    NSLog("VoiceHub duplex: configuration changed; running=\(graph.engine.isRunning), matching route=\(currentRoute != nil && graph.route == currentRoute)")
+    #endif
+    if let route = graph.route, let currentRoute, route != currentRoute { return false }
+    if graph.engine.isRunning { return true }
+    guard let currentRoute, graph.route == currentRoute,
+          !graph.didRestartCapture, playback?.buffer == nil else { return false }
+    let input = graph.engine.inputNode
+    guard input.isVoiceProcessingEnabled,
+          input.outputFormat(forBus: 0) == capture.inputFormat else { return false }
+    graph.didRestartCapture = true
+    try graph.engine.start()
+    #if DEBUG
+    NSLog("VoiceHub duplex: restart after configuration change; running=\(graph.engine.isRunning)")
+    #endif
+    return graph.engine.isRunning
+  }
+  #endif
+
+  private func interruptAudio() {
+    shutDown("Audio route changed or audio was interrupted. Please try again.", interrupted: true)
+  }
+
   private func send(_ method: String, owner: Int, id: Int, values: [String: Any]) {
     channel.invokeMethod(method, arguments: values.merging(["session": owner, "capture": id]) { value, _ in value })
   }
@@ -292,7 +343,37 @@ private final class DuplexGraph {
   let engine = AVAudioEngine()
   let player = AVAudioPlayerNode()
   var capture: DuplexCapturePipe?
+  #if os(macOS)
+  let route = DuplexDeviceRoute.current
+  var didRestartCapture = false
+  #if DEBUG
+  var loggedFirstPCM = false
+  #endif
+  #endif
 }
+
+#if os(macOS)
+private struct DuplexDeviceRoute: Equatable {
+  let input: AudioDeviceID
+  let output: AudioDeviceID
+
+  static var current: Self? {
+    guard let input = defaultDevice(kAudioHardwarePropertyDefaultInputDevice),
+          let output = defaultDevice(kAudioHardwarePropertyDefaultOutputDevice) else { return nil }
+    return Self(input: input, output: output)
+  }
+
+  private static func defaultDevice(_ selector: AudioObjectPropertySelector) -> AudioDeviceID? {
+    var address = AudioObjectPropertyAddress(
+      mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: 0
+    )
+    var device = AudioDeviceID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+    let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
+    return status == noErr && device != kAudioObjectUnknown ? device : nil
+  }
+}
+#endif
 
 private struct DuplexAudioError: LocalizedError {
   let errorDescription: String?
@@ -359,6 +440,9 @@ private final class DuplexCapturePipe {
   }
 
   let id: Int
+  #if os(macOS)
+  let inputFormat: AVAudioFormat
+  #endif
   private let converter: AVAudioConverter
   private let output: AVAudioPCMBuffer
   private let emit: (Event) -> Void
@@ -374,6 +458,12 @@ private final class DuplexCapturePipe {
       throw DuplexAudioError("No compatible microphone PCM format.")
     }
     self.id = id
+    #if os(macOS)
+    self.inputFormat = format
+    if format.channelCount > 1 {
+      converter.channelMap = [NSNumber(value: 0)]
+    }
+    #endif
     self.converter = converter
     self.output = output
     self.emit = emit

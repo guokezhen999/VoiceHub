@@ -8,6 +8,7 @@ import 'package:voice_app/services/chat_history_store.dart';
 import 'package:voice_app/ui/widgets/chat_history_sheet.dart';
 import 'package:voice_app/ui/widgets/model_management_sheet.dart';
 import 'package:voice_app/ui/widgets/responsive_bilingual_text.dart';
+import 'package:voice_app/ui/widgets/responsive_layout.dart';
 
 export 'package:voice_app/controllers/chat_controller.dart' show ParsedMessage;
 
@@ -175,268 +176,437 @@ class _ChatScreenState extends State<ChatScreen> {
 
         return Container(
           color: const Color(0xFFF1F3F9),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: _buildTitleCard(),
+          child: SafeArea(
+            child: ResponsiveTwoColumnLayout(
+              sidebarRatio: 0.34,
+              leftColumnBuilder: (context, metrics) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildTitleCard(),
+                  const SizedBox(height: 14),
+                  _buildConfigCard(
+                    alwaysExpanded: true,
+                    margin: EdgeInsets.zero,
+                  ),
+                  if (isInit || bubbles.isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    _buildSessionControlsCard(isInit: isInit, bubbles: bubbles),
+                  ],
+                  const SizedBox(height: 16),
+                ],
               ),
-              _buildConfigCard(),
-              if (isInit || bubbles.isNotEmpty) ...[
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
+              rightColumnBuilder: (context, metrics) =>
+                  _buildChatWorkspace(isInit: isInit, bubbles: bubbles, isTwoColumn: true),
+              singleColumnBuilder: (context, metrics) => CenteredSingleColumn(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+                      child: _buildTitleCard(),
+                    ),
+                    _buildConfigCard(
+                      alwaysExpanded: false,
+                      margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    ),
+                    if (isInit || bubbles.isNotEmpty) ...[
+                      _buildCompactSessionBar(isInit: isInit, bubbles: bubbles),
                       Expanded(
-                        child: Text(
-                          isInit
-                              ? 'Chat Session Active'
-                              : 'View only — initialize engine to continue',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: isInit ? Colors.grey : Colors.orange.shade700,
-                            fontWeight: FontWeight.bold,
-                          ),
-                          overflow: TextOverflow.ellipsis,
+                        child: _buildMessagesContainer(
+                          bubbles: bubbles,
+                          margin: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 8),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Flexible(
-                        child: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          alignment: Alignment.centerRight,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (isInit) ...[
-                                const SizedBox(width: 4),
-                                const Text(
-                                  'Think',
-                                  style: TextStyle(
-                                      fontSize: 11,
-                                      color: Colors.grey,
-                                      fontWeight: FontWeight.bold),
-                                ),
-                                const SizedBox(width: 4),
-                                SizedBox(
-                                  height: 20,
-                                  width: 36,
-                                  child: FittedBox(
-                                    fit: BoxFit.contain,
-                                    child: Switch(
-                                      value: _controller.enableThinking,
-                                      activeColor: const Color(0xFF1E3C72),
-                                      onChanged: _controller.setEnableThinking,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(width: 8),
-                              TextButton.icon(
-                                onPressed:
-                                    (bubbles.isEmpty || _controller.isGenerating)
-                                        ? null
-                                        : _clearHistory,
-                                icon: const Icon(Icons.add_comment_outlined,
-                                    size: 14),
-                                label: const Text('New Chat',
-                                    style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold)),
-                                style: TextButton.styleFrom(
-                                  foregroundColor: Colors.red.shade400,
-                                  padding:
-                                      const EdgeInsets.symmetric(horizontal: 8),
-                                  minimumSize: Size.zero,
-                                  tapTargetSize:
-                                      MaterialTapTargetSize.shrinkWrap,
-                                ),
-                              ),
-                            ],
-                          ),
+                      if (isInit &&
+                          widget.showPerfMetrics &&
+                          _controller.lastEncoderMs != null)
+                        _buildPerfBanner(
+                          margin: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 4),
+                        ),
+                      _buildBottomComposer(
+                        isInit: isInit,
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                      ),
+                    ] else
+                      Expanded(
+                        child: _buildUninitializedCard(
+                          margin: const EdgeInsets.all(16),
                         ),
                       ),
-                    ],
-                  ),
+                  ],
                 ),
-                Expanded(
-                  child: Container(
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.04),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
-                      child: bubbles.isEmpty
-                          ? const Center(
-                              child: Text(
-                                'Start a conversation or load history.',
-                                style: TextStyle(color: Colors.grey),
-                                textAlign: TextAlign.center,
-                              ),
-                            )
-                          : SelectionArea(
-                              child: ListView.builder(
-                                controller: _scrollController,
-                                padding: const EdgeInsets.all(16),
-                                itemCount: bubbles.length,
-                                itemBuilder: (context, index) => _buildBubble(
-                                  bubbles[index],
-                                  isStreaming: _controller.isGenerating &&
-                                      index == bubbles.length - 1,
-                                ),
-                              ),
-                            ),
-                    ),
-                  ),
-                ),
-                if (isInit &&
-                    widget.showPerfMetrics &&
-                    _controller.lastEncoderMs != null)
-                  Container(
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                    padding:
-                        const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF1E3C72).withOpacity(0.06),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                          color: const Color(0xFF1E3C72).withOpacity(0.15)),
-                    ),
-                    child: Text(
-                      'Prompt: ${_controller.lastInputTokens}t / ${_controller.lastEncoderMs!.toStringAsFixed(0)}ms  |  '
-                      'Decode: ${_controller.lastDecoderTokens}t / ${(_controller.lastDecoderTokensPerSec ?? 0).toStringAsFixed(1)}t/s',
-                      style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                          color: Color(0xFF1E3C72)),
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                if (isInit)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Container(
-                            decoration: BoxDecoration(
-                              color: Colors.white,
-                              borderRadius: BorderRadius.circular(24),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withOpacity(0.04),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 4),
-                                ),
-                              ],
-                            ),
-                            child: TextField(
-                              controller: _inputController,
-                              focusNode: _inputFocusNode,
-                              maxLength: 500,
-                              enableInteractiveSelection: true,
-                              style: const TextStyle(
-                                  fontSize: 15, color: Color(0xFF2D3748)),
-                              decoration: InputDecoration(
-                                hintText: 'Type a message...',
-                                hintStyle:
-                                    TextStyle(color: Colors.grey.shade400),
-                                border: InputBorder.none,
-                                contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 20, vertical: 12),
-                                counterText: '',
-                              ),
-                              maxLines: 4,
-                              minLines: 1,
-                              textInputAction: TextInputAction.send,
-                              onSubmitted: (_) => _sendMessage(),
-                              contextMenuBuilder: (context, editableTextState) {
-                                return AdaptiveTextSelectionToolbar.editableText(
-                                  editableTextState: editableTextState,
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        GestureDetector(
-                          onTap: _sendMessage,
-                          child: Container(
-                            width: 48,
-                            height: 48,
-                            decoration: const BoxDecoration(
-                              gradient: LinearGradient(
-                                colors: [Color(0xFF1E3C72), Color(0xFF2A5298)],
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                              ),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(Icons.send_rounded,
-                                color: Colors.white, size: 20),
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                else
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    child: Text(
-                      'Initialize the chat engine to continue this conversation.',
-                      textAlign: TextAlign.center,
-                      style:
-                          TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                    ),
-                  ),
-              ] else ...[
-                Expanded(
-                  child: Container(
-                    margin: const EdgeInsets.all(16),
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.04),
-                          blurRadius: 10,
-                          offset: const Offset(0, 4),
-                        ),
-                      ],
-                    ),
-                    child: const Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          'Please initialize the engine first to start chatting.',
-                          style: TextStyle(color: Colors.grey),
-                          textAlign: TextAlign.center,
-                        ),
-                        SizedBox(height: 12),
-                      ],
-                    ),
-                  ),
-                ),
-              ]
-            ],
+              ),
+            ),
           ),
         );
       },
+    );
+  }
+
+  Widget _buildChatWorkspace({
+    required bool isInit,
+    required List<ChatBubble> bubbles,
+    required bool isTwoColumn,
+  }) {
+    if (!isInit && bubbles.isEmpty) {
+      return _buildUninitializedCard(margin: EdgeInsets.zero);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: _buildMessagesContainer(
+            bubbles: bubbles,
+            margin: EdgeInsets.zero,
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildBottomComposer(
+          isInit: isInit,
+          padding: EdgeInsets.zero,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSessionControlsCard({
+    required bool isInit,
+    required List<ChatBubble> bubbles,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  isInit
+                      ? 'Chat Session Active'
+                      : 'View only — initialize engine',
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: isInit ? const Color(0xFF2D3748) : Colors.orange.shade700,
+                    fontWeight: FontWeight.bold,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (isInit) ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text(
+                  'Thinking Mode',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF4A5568),
+                  ),
+                ),
+                Switch(
+                  value: _controller.enableThinking,
+                  activeColor: const Color(0xFF1E3C72),
+                  onChanged: _controller.setEnableThinking,
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
+          OutlinedButton.icon(
+            onPressed:
+                (bubbles.isEmpty || _controller.isGenerating) ? null : _clearHistory,
+            icon: const Icon(Icons.add_comment_outlined, size: 16),
+            label: const Text('New Chat',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.red.shade500,
+              side: BorderSide(color: Colors.red.shade200),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+          if (isInit &&
+              widget.showPerfMetrics &&
+              _controller.lastEncoderMs != null) ...[
+            const SizedBox(height: 12),
+            _buildPerfBanner(margin: EdgeInsets.zero),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCompactSessionBar({
+    required bool isInit,
+    required List<ChatBubble> bubbles,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Expanded(
+            child: Text(
+              isInit
+                  ? 'Chat Session Active'
+                  : 'View only — initialize engine to continue',
+              style: TextStyle(
+                fontSize: 12,
+                color: isInit ? Colors.grey : Colors.orange.shade700,
+                fontWeight: FontWeight.bold,
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isInit) ...[
+                    const SizedBox(width: 4),
+                    const Text(
+                      'Think',
+                      style: TextStyle(
+                          fontSize: 11,
+                          color: Colors.grey,
+                          fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(width: 4),
+                    SizedBox(
+                      height: 20,
+                      width: 36,
+                      child: FittedBox(
+                        fit: BoxFit.contain,
+                        child: Switch(
+                          value: _controller.enableThinking,
+                          activeColor: const Color(0xFF1E3C72),
+                          onChanged: _controller.setEnableThinking,
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 8),
+                  TextButton.icon(
+                    onPressed: (bubbles.isEmpty || _controller.isGenerating)
+                        ? null
+                        : _clearHistory,
+                    icon: const Icon(Icons.add_comment_outlined, size: 14),
+                    label: const Text('New Chat',
+                        style: TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.bold)),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.red.shade400,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMessagesContainer({
+    required List<ChatBubble> bubbles,
+    required EdgeInsets margin,
+  }) {
+    return Container(
+      margin: margin,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(20),
+        child: bubbles.isEmpty
+            ? const Center(
+                child: Text(
+                  'Start a conversation or load history.',
+                  style: TextStyle(color: Colors.grey),
+                  textAlign: TextAlign.center,
+                ),
+              )
+            : LayoutBuilder(
+                builder: (context, constraints) {
+                  final maxBubbleWidth =
+                      (constraints.maxWidth * 0.78).clamp(200.0, 680.0);
+                  return SelectionArea(
+                    child: ListView.builder(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.all(16),
+                      itemCount: bubbles.length,
+                      itemBuilder: (context, index) => _buildBubble(
+                        bubbles[index],
+                        isStreaming: _controller.isGenerating &&
+                            index == bubbles.length - 1,
+                        maxBubbleWidth: maxBubbleWidth,
+                      ),
+                    ),
+                  );
+                },
+              ),
+      ),
+    );
+  }
+
+  Widget _buildPerfBanner({required EdgeInsets margin}) {
+    return Container(
+      margin: margin,
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E3C72).withOpacity(0.06),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFF1E3C72).withOpacity(0.15)),
+      ),
+      child: Text(
+        'Prompt: ${_controller.lastInputTokens}t / ${_controller.lastEncoderMs!.toStringAsFixed(0)}ms  |  '
+        'Decode: ${_controller.lastDecoderTokens}t / ${(_controller.lastDecoderTokensPerSec ?? 0).toStringAsFixed(1)}t/s',
+        style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            color: Color(0xFF1E3C72)),
+        textAlign: TextAlign.center,
+      ),
+    );
+  }
+
+  Widget _buildBottomComposer({
+    required bool isInit,
+    required EdgeInsets padding,
+  }) {
+    if (!isInit) {
+      return Padding(
+        padding: padding,
+        child: Text(
+          'Initialize the chat engine to continue this conversation.',
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: padding,
+      child: Row(
+        children: [
+          Expanded(
+            child: Container(
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withOpacity(0.04),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: TextField(
+                controller: _inputController,
+                focusNode: _inputFocusNode,
+                maxLength: 500,
+                enableInteractiveSelection: true,
+                style: const TextStyle(fontSize: 15, color: Color(0xFF2D3748)),
+                decoration: InputDecoration(
+                  hintText: 'Type a message...',
+                  hintStyle: TextStyle(color: Colors.grey.shade400),
+                  border: InputBorder.none,
+                  contentPadding:
+                      const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  counterText: '',
+                ),
+                maxLines: 4,
+                minLines: 1,
+                textInputAction: TextInputAction.send,
+                onSubmitted: (_) => _sendMessage(),
+                contextMenuBuilder: (context, editableTextState) {
+                  return AdaptiveTextSelectionToolbar.editableText(
+                    editableTextState: editableTextState,
+                  );
+                },
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          GestureDetector(
+            onTap: _sendMessage,
+            child: Container(
+              width: 48,
+              height: 48,
+              decoration: const BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [Color(0xFF1E3C72), Color(0xFF2A5298)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+                shape: BoxShape.circle,
+              ),
+              child:
+                  const Icon(Icons.send_rounded, color: Colors.white, size: 20),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUninitializedCard({required EdgeInsets margin}) {
+    return Container(
+      margin: margin,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withOpacity(0.04),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: const Text(
+        'Please initialize the engine first to start chatting.',
+        style: TextStyle(color: Colors.grey),
+        textAlign: TextAlign.center,
+      ),
     );
   }
 
@@ -503,13 +673,17 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _buildConfigCard() {
+  Widget _buildConfigCard({
+    required bool alwaysExpanded,
+    required EdgeInsets margin,
+  }) {
     final isInit = _controller.isInitialized;
     final llmModels = _controller.llmModels;
     final ttsModels = _controller.ttsModels;
+    final isExpanded = alwaysExpanded || _controller.isConfigExpanded;
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      margin: margin,
       padding: const EdgeInsets.all(16.0),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -527,7 +701,7 @@ class _ChatScreenState extends State<ChatScreen> {
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: _controller.toggleConfigExpanded,
+            onTap: alwaysExpanded ? null : _controller.toggleConfigExpanded,
             child: Row(
               children: [
                 Expanded(
@@ -544,15 +718,17 @@ class _ChatScreenState extends State<ChatScreen> {
                           maxLines: 1,
                         ),
                       ),
-                      const SizedBox(width: 6),
-                      Icon(
-                        _controller.isConfigExpanded
-                            ? Icons.keyboard_arrow_up_rounded
-                            : Icons.keyboard_arrow_down_rounded,
-                        color: Colors.grey.shade600,
-                        size: 20,
-                      ),
-                      if (!_controller.isConfigExpanded) ...[
+                      if (!alwaysExpanded) ...[
+                        const SizedBox(width: 6),
+                        Icon(
+                          _controller.isConfigExpanded
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          color: Colors.grey.shade600,
+                          size: 20,
+                        ),
+                      ],
+                      if (alwaysExpanded || !_controller.isConfigExpanded) ...[
                         const SizedBox(width: 8),
                         Flexible(
                           child: Container(
@@ -570,7 +746,9 @@ class _ChatScreenState extends State<ChatScreen> {
                             ),
                             child: Text(
                               isInit
-                                  ? 'Initialized: ${_controller.selectedModel?.name ?? ""}'
+                                  ? (alwaysExpanded
+                                      ? 'Ready'
+                                      : 'Initialized: ${_controller.selectedModel?.name ?? ""}')
                                   : 'Not Initialized',
                               style: TextStyle(
                                 fontSize: 10,
@@ -596,7 +774,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ],
             ),
           ),
-          if (_controller.isConfigExpanded) ...[
+          if (isExpanded) ...[
             const SizedBox(height: 10),
             if (_controller.loadingModels)
               const Center(child: CircularProgressIndicator())
@@ -634,6 +812,7 @@ class _ChatScreenState extends State<ChatScreen> {
               const SizedBox(height: 6),
               DropdownButtonFormField<ModelInfo>(
                 value: _controller.selectedModel,
+                isExpanded: true,
                 decoration: InputDecoration(
                   filled: true,
                   fillColor: Colors.grey.shade50,
@@ -652,7 +831,9 @@ class _ChatScreenState extends State<ChatScreen> {
                   isDense: true,
                 ),
                 items: llmModels
-                    .map((m) => DropdownMenuItem(value: m, child: Text(m.name)))
+                    .map((m) => DropdownMenuItem(
+                        value: m,
+                        child: Text(m.name, overflow: TextOverflow.ellipsis)))
                     .toList(),
                 onChanged: _controller.setSelectedModel,
               ),
@@ -731,6 +912,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     value: ttsModels.contains(_controller.selectedTtsModel)
                         ? _controller.selectedTtsModel
                         : null,
+                    isExpanded: true,
                     decoration: InputDecoration(
                       filled: true,
                       fillColor: Colors.grey.shade50,
@@ -843,7 +1025,11 @@ class _ChatScreenState extends State<ChatScreen> {
     );
   }
 
-  Widget _buildBubble(ChatBubble bubble, {required bool isStreaming}) {
+  Widget _buildBubble(
+    ChatBubble bubble, {
+    required bool isStreaming,
+    required double maxBubbleWidth,
+  }) {
     final isUser = bubble.role == 'user';
     final alignment =
         isUser ? CrossAxisAlignment.end : CrossAxisAlignment.start;
@@ -871,8 +1057,7 @@ class _ChatScreenState extends State<ChatScreen> {
         crossAxisAlignment: alignment,
         children: [
           Container(
-            constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.75),
+            constraints: BoxConstraints(maxWidth: maxBubbleWidth),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             decoration: BoxDecoration(
               color: bubble.isError

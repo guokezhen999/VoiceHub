@@ -7,6 +7,7 @@ import 'package:voice_app/services/simulst_history_store.dart';
 import 'package:voice_app/ui/widgets/audio_file_history_sheet.dart';
 import 'package:voice_app/ui/widgets/model_management_sheet.dart';
 import 'package:voice_app/ui/widgets/responsive_bilingual_text.dart';
+import 'package:voice_app/ui/widgets/responsive_layout.dart';
 
 class SimultaneousTranslationScreen extends StatefulWidget {
   final bool showPerfMetrics;
@@ -141,37 +142,75 @@ class _SimultaneousTranslationScreenState
         return Scaffold(
           backgroundColor: const Color(0xFFF1F3F9),
           body: SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    controller: _pageScrollController,
-                    physics: const BouncingScrollPhysics(),
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _buildTitleCard(),
-                        const SizedBox(height: 16),
-                        _buildConfigCard(),
-                        const SizedBox(height: 16),
-                        if (_controller.isInitialized)
-                          _buildOutputCard(
+            child: ResponsiveTwoColumnLayout(
+              sidebarRatio: 0.37,
+              leftScrollController: _pageScrollController,
+              leftColumnBuilder: (context, metrics) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildTitleCard(),
+                  const SizedBox(height: 14),
+                  _buildConfigCard(alwaysExpanded: true),
+                  const SizedBox(height: 16),
+                ],
+              ),
+              rightColumnBuilder: (context, metrics) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _controller.isInitialized
+                        ? _buildOutputCard(
                             title: 'Interpretation Results',
                             enabled: true,
                             hint: isRecording
                                 ? 'Listening & Translating...'
                                 : 'Results appear here...',
+                            fillHeight: true,
                           )
-                        else
-                          _buildPlaceholderCard(),
-                        const SizedBox(height: 24),
-                      ],
+                        : _buildPlaceholderCard(fillHeight: true),
+                  ),
+                  if (_controller.isInitialized) ...[
+                    const SizedBox(height: 14),
+                    _buildMicPanel(isRecording, isCard: true),
+                  ],
+                ],
+              ),
+              singleColumnBuilder: (context, metrics) => Column(
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      controller: _pageScrollController,
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.all(16),
+                      child: CenteredSingleColumn(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _buildTitleCard(),
+                            const SizedBox(height: 16),
+                            _buildConfigCard(alwaysExpanded: false),
+                            const SizedBox(height: 16),
+                            if (_controller.isInitialized)
+                              _buildOutputCard(
+                                title: 'Interpretation Results',
+                                enabled: true,
+                                hint: isRecording
+                                    ? 'Listening & Translating...'
+                                    : 'Results appear here...',
+                                fillHeight: false,
+                              )
+                            else
+                              _buildPlaceholderCard(fillHeight: false),
+                            const SizedBox(height: 24),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-                if (_controller.isInitialized) _buildMicPanel(isRecording),
-              ],
+                  if (_controller.isInitialized)
+                    _buildMicPanel(isRecording, isCard: false),
+                ],
+              ),
             ),
           ),
         );
@@ -242,8 +281,9 @@ class _SimultaneousTranslationScreenState
     );
   }
 
-  Widget _buildConfigCard() {
+  Widget _buildConfigCard({required bool alwaysExpanded}) {
     final models = _controller.models;
+    final isExpanded = alwaysExpanded || _controller.isConfigExpanded;
 
     return Container(
       padding: const EdgeInsets.all(16),
@@ -263,27 +303,62 @@ class _SimultaneousTranslationScreenState
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: _controller.toggleConfigExpanded,
+            onTap: alwaysExpanded ? null : _controller.toggleConfigExpanded,
             child: Row(
               children: [
-                const Expanded(
-                  child: Text(
-                    'Engine Settings',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                      color: Color(0xFF2D3748),
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                Expanded(
+                  child: Row(
+                    children: [
+                      const Flexible(
+                        child: Text(
+                          'Engine Settings',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFF2D3748),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (alwaysExpanded) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: _controller.isInitialized
+                                ? Colors.green.shade50
+                                : Colors.grey.shade100,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: _controller.isInitialized
+                                  ? Colors.green.shade200
+                                  : Colors.grey.shade300,
+                            ),
+                          ),
+                          child: Text(
+                            _controller.isInitialized ? 'Ready' : 'Not Setup',
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.bold,
+                              color: _controller.isInitialized
+                                  ? Colors.green.shade700
+                                  : Colors.grey.shade600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
-                Icon(
-                  _controller.isConfigExpanded
-                      ? Icons.keyboard_arrow_up_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  color: Colors.grey.shade600,
-                ),
+                if (!alwaysExpanded)
+                  Icon(
+                    _controller.isConfigExpanded
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    color: Colors.grey.shade600,
+                  ),
                 IconButton(
                   onPressed: _openModelManagement,
                   icon: const Icon(Icons.inventory_2_outlined,
@@ -293,7 +368,7 @@ class _SimultaneousTranslationScreenState
               ],
             ),
           ),
-          if (_controller.isConfigExpanded) ...[
+          if (isExpanded) ...[
             const SizedBox(height: 12),
             if (_controller.loadingModels)
               const Center(child: CircularProgressIndicator())
@@ -492,6 +567,7 @@ class _SimultaneousTranslationScreenState
     required String title,
     required bool enabled,
     required String hint,
+    required bool fillHeight,
   }) {
     if (!enabled) return const SizedBox.shrink();
 
@@ -634,17 +710,61 @@ class _SimultaneousTranslationScreenState
           ),
           const SizedBox(height: 12),
           if (widgets.isEmpty)
-            Container(
-              height: 200,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade50,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.grey.shade200),
-              ),
-              child: Text(
-                hint,
-                style: TextStyle(color: Colors.grey.shade400, fontSize: 14),
+            if (fillHeight)
+              Expanded(
+                child: Container(
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Colors.grey.shade50,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Colors.grey.shade200),
+                  ),
+                  child: Text(
+                    hint,
+                    style:
+                        TextStyle(color: Colors.grey.shade400, fontSize: 14),
+                  ),
+                ),
+              )
+            else
+              Container(
+                height: 200,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: Colors.grey.shade50,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey.shade200),
+                ),
+                child: Text(
+                  hint,
+                  style: TextStyle(color: Colors.grey.shade400, fontSize: 14),
+                ),
+              )
+          else if (fillHeight)
+            Expanded(
+              child: Container(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Colors.grey.shade200),
+                ),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                child: Scrollbar(
+                  controller: _outputScrollController,
+                  thumbVisibility: true,
+                  child: SingleChildScrollView(
+                    controller: _outputScrollController,
+                    physics: const BouncingScrollPhysics(),
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 8.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: widgets,
+                      ),
+                    ),
+                  ),
+                ),
               ),
             )
           else
@@ -677,10 +797,11 @@ class _SimultaneousTranslationScreenState
     );
   }
 
-  Widget _buildPlaceholderCard() {
+  Widget _buildPlaceholderCard({required bool fillHeight}) {
     return Container(
-      height: 160,
+      height: fillHeight ? null : 160,
       alignment: Alignment.center,
+      padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(20),
@@ -717,24 +838,29 @@ class _SimultaneousTranslationScreenState
     );
   }
 
-  Widget _buildMicPanel(bool isRecording) {
+  Widget _buildMicPanel(bool isRecording, {required bool isCard}) {
     final hasAny = _controller.segments.isNotEmpty ||
         _controller.partialTranscript.isNotEmpty ||
         _controller.partialTranslation.isNotEmpty;
 
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 24),
+      padding: EdgeInsets.symmetric(
+        vertical: isCard ? 14 : 20,
+        horizontal: 24,
+      ),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: const BorderRadius.only(
-          topLeft: Radius.circular(28),
-          topRight: Radius.circular(28),
-        ),
+        borderRadius: isCard
+            ? BorderRadius.circular(20)
+            : const BorderRadius.only(
+                topLeft: Radius.circular(28),
+                topRight: Radius.circular(28),
+              ),
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.06),
-            blurRadius: 16,
-            offset: const Offset(0, -6),
+            color: Colors.black.withOpacity(isCard ? 0.04 : 0.06),
+            blurRadius: isCard ? 10 : 16,
+            offset: isCard ? const Offset(0, 4) : const Offset(0, -6),
           ),
         ],
       ),

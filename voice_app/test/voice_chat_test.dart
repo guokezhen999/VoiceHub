@@ -261,6 +261,7 @@ class _Rig {
   );
 
   Future<void> start() => controller.start(
+        language: 'en',
         asrModel: _TestAsrModel(),
         chatModel:
             ModelInfo(name: 'Chat', language: 'en', path: '', type: 'llm'),

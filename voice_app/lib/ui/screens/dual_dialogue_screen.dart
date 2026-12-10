@@ -6,6 +6,7 @@ import 'package:voice_app/services/dual_dialogue_history_store.dart';
 import 'package:voice_app/ui/widgets/audio_file_history_sheet.dart';
 import 'package:voice_app/ui/widgets/model_management_sheet.dart';
 import 'package:voice_app/ui/widgets/responsive_bilingual_text.dart';
+import 'package:voice_app/ui/widgets/responsive_layout.dart';
 
 /// Dual-person dialogue: two ASR/MT/TTS sets, shared LLM MT, exclusive mic.
 class DualDialogueScreen extends StatefulWidget {
@@ -107,46 +108,72 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
         return Scaffold(
           backgroundColor: const Color(0xFFF1F3F9),
           body: SafeArea(
-            child: Column(
-              children: [
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, constraints) {
-                      final chatHeight =
-                          (constraints.maxHeight * 0.72).clamp(420.0, 900.0);
-                      return SingleChildScrollView(
-                        physics: const BouncingScrollPhysics(),
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: ConstrainedBox(
-                          constraints:
-                              BoxConstraints(minHeight: constraints.maxHeight),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                                child: _buildBanner(),
+            child: ResponsiveTwoColumnLayout(
+              sidebarRatio: 0.39,
+              leftColumnBuilder: (context, metrics) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _buildBanner(),
+                  const SizedBox(height: 14),
+                  _buildConfigCard(alwaysExpanded: true),
+                  const SizedBox(height: 16),
+                ],
+              ),
+              rightColumnBuilder: (context, metrics) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _buildChatArea(margin: EdgeInsets.zero)),
+                  const SizedBox(height: 14),
+                  _buildMicBar(isCard: true),
+                ],
+              ),
+              singleColumnBuilder: (context, metrics) => Column(
+                children: [
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final chatHeight =
+                            (constraints.maxHeight * 0.72).clamp(420.0, 900.0);
+                        return SingleChildScrollView(
+                          physics: const BouncingScrollPhysics(),
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: CenteredSingleColumn(
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(
+                                  minHeight: constraints.maxHeight),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                        16, 12, 16, 0),
+                                    child: _buildBanner(),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: 16),
+                                    child:
+                                        _buildConfigCard(alwaysExpanded: false),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  SizedBox(
+                                    height: chatHeight,
+                                    child: _buildChatArea(
+                                      margin: const EdgeInsets.symmetric(
+                                          horizontal: 16),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 16),
-                                child: _buildConfigCard(),
-                              ),
-                              const SizedBox(height: 8),
-                              SizedBox(
-                                height: chatHeight,
-                                child: _buildChatArea(),
-                              ),
-                            ],
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
-                ),
-                _buildMicBar(),
-              ],
+                  _buildMicBar(isCard: false),
+                ],
+              ),
             ),
           ),
         );
@@ -313,9 +340,10 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     );
   }
 
-  Widget _buildConfigCard() {
+  Widget _buildConfigCard({required bool alwaysExpanded}) {
     final langA = _controller.langA;
     final langB = _controller.langB;
+    final isExpanded = alwaysExpanded || _controller.isConfigExpanded;
 
     return Container(
       decoration: BoxDecoration(
@@ -333,7 +361,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onTap: _controller.toggleConfigExpanded,
+            onTap: alwaysExpanded ? null : _controller.toggleConfigExpanded,
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Row(
@@ -341,27 +369,32 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
                   const Icon(Icons.settings_outlined,
                       size: 18, color: Color(0xFF1E3C72)),
                   const SizedBox(width: 8),
-                  const Text(
-                    'Engine Model Settings',
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
-                        color: Color(0xFF2D3748)),
+                  const Expanded(
+                    child: Text(
+                      'Engine Model Settings',
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                          color: Color(0xFF2D3748)),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  Icon(
-                    _controller.isConfigExpanded
-                        ? Icons.keyboard_arrow_up_rounded
-                        : Icons.keyboard_arrow_down_rounded,
-                    color: Colors.grey.shade600,
-                    size: 20,
-                  ),
-                  const Spacer(),
+                  if (!alwaysExpanded)
+                    Icon(
+                      _controller.isConfigExpanded
+                          ? Icons.keyboard_arrow_up_rounded
+                          : Icons.keyboard_arrow_down_rounded,
+                      color: Colors.grey.shade600,
+                      size: 20,
+                    ),
+                  const SizedBox(width: 8),
                   _buildReadyBadge(),
                 ],
               ),
             ),
           ),
-          if (_controller.isConfigExpanded)
+          if (isExpanded)
             Padding(
               padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
               child: Column(
@@ -635,50 +668,65 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     );
   }
 
-  Widget _buildChatArea() {
+  Widget _buildChatArea({required EdgeInsets margin}) {
     final bubbles = _controller.bubbles;
     final livePartial = _controller.livePartial;
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
+      margin: margin,
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         boxShadow: [
           BoxShadow(
             color: Colors.black.withOpacity(0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
+            blurRadius: 10,
+            offset: const Offset(0, 4),
           ),
         ],
       ),
       child: bubbles.isEmpty && livePartial.isEmpty
           ? Center(
-              child: Text(
-                _controller.isEnginesReady
-                    ? '按底部两侧麦克风开始对话\nOnly one side can record at a time'
-                    : '请先初始化两边模型',
-                textAlign: TextAlign.center,
-                style: TextStyle(color: Colors.grey.shade500, height: 1.5),
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(
+                  _controller.isEnginesReady
+                      ? '按底部两侧麦克风开始对话\nOnly one side can record at a time'
+                      : '请先初始化两边模型',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: Colors.grey.shade500, height: 1.5),
+                ),
               ),
             )
-          : ListView.builder(
-              controller: _scrollController,
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-              itemCount: bubbles.length + (livePartial.isNotEmpty ? 1 : 0),
-              itemBuilder: (context, index) {
-                if (index >= bubbles.length) {
-                  final side = _controller.activeSide ?? SpeakerSide.a;
-                  return _bubbleWidget(
-                    side: side,
-                    asr: livePartial,
-                    mt: '',
-                    isLive: true,
-                  );
-                }
-                final b = bubbles[index];
-                return _bubbleWidget(
-                    side: b.side, asr: b.asr, mt: b.mt, isLive: false);
+          : LayoutBuilder(
+              builder: (context, constraints) {
+                final maxBubbleWidth =
+                    (constraints.maxWidth * 0.76).clamp(180.0, 620.0);
+                return ListView.builder(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
+                  itemCount: bubbles.length + (livePartial.isNotEmpty ? 1 : 0),
+                  itemBuilder: (context, index) {
+                    if (index >= bubbles.length) {
+                      final side = _controller.activeSide ?? SpeakerSide.a;
+                      return _bubbleWidget(
+                        side: side,
+                        asr: livePartial,
+                        mt: '',
+                        isLive: true,
+                        maxBubbleWidth: maxBubbleWidth,
+                      );
+                    }
+                    final b = bubbles[index];
+                    return _bubbleWidget(
+                      side: b.side,
+                      asr: b.asr,
+                      mt: b.mt,
+                      isLive: false,
+                      maxBubbleWidth: maxBubbleWidth,
+                    );
+                  },
+                );
               },
             ),
     );
@@ -689,6 +737,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     required String asr,
     required String mt,
     required bool isLive,
+    required double maxBubbleWidth,
   }) {
     final isA = side == SpeakerSide.a;
     final bg = isA ? const Color(0xFFE8EEF7) : const Color(0xFFE6F5F2);
@@ -698,8 +747,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
       child: Align(
         alignment: isA ? Alignment.centerLeft : Alignment.centerRight,
         child: ConstrainedBox(
-          constraints:
-              BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.72),
+          constraints: BoxConstraints(maxWidth: maxBubbleWidth),
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
@@ -742,7 +790,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
     );
   }
 
-  Widget _buildMicBar() {
+  Widget _buildMicBar({required bool isCard}) {
     final ready = _controller.isEnginesReady && !_controller.isInitializing;
     final aRecording =
         _controller.activeSide == SpeakerSide.a && _controller.isRecording;
@@ -762,11 +810,12 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
       padding: const EdgeInsets.fromLTRB(12, 10, 12, 14),
       decoration: BoxDecoration(
         color: Colors.white,
+        borderRadius: isCard ? BorderRadius.circular(20) : null,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withOpacity(0.06),
-            blurRadius: 12,
-            offset: const Offset(0, -2),
+            color: Colors.black.withOpacity(isCard ? 0.04 : 0.06),
+            blurRadius: isCard ? 10 : 12,
+            offset: isCard ? const Offset(0, 4) : const Offset(0, -2),
           ),
         ],
       ),
