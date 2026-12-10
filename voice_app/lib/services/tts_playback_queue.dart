@@ -83,6 +83,7 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
   Completer<void>? _cancelPlayback;
   Future<void>? _stopping;
   bool _draining = false;
+  Completer<void>? _drained;
 
   final List<TtsPlaybackJob<TTag>> _queue = [];
   bool _isProcessing = false;
@@ -96,6 +97,7 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
   final void Function(TtsSynthesisResult result, TTag? tag)? onSynthesized;
   final void Function(Object error, TTag? tag)? onError;
   final VoidCallback? onIdle;
+  final bool discardWavAfterUse;
 
   TtsPlaybackQueue({
     TtsPlaybackBackend? backend,
@@ -103,11 +105,13 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
     this.onSynthesized,
     this.onError,
     this.onIdle,
+    this.discardWavAfterUse = false,
   }) : _backend = backend ?? _AudioPlayerBackend();
 
   bool get isProcessing => _isProcessing;
   bool get isPlaying => _isPlaying;
   bool get isActive => _isProcessing || _isPlaying;
+  bool get hasPendingJobs => isActive || _queue.isNotEmpty;
   TTag? get activeTag => _activeTag;
   TtsSynthesisResult? get lastResult => _lastResult;
 
@@ -127,6 +131,7 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
   Future<void> _processQueue() async {
     if (_draining || _stopping != null || _disposed || _queue.isEmpty) return;
     _draining = true;
+    final drained = _drained = Completer<void>();
 
     while (_queue.isNotEmpty && _stopping == null && !_disposed) {
       final epochAtStart = _stopEpoch;
@@ -138,6 +143,7 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
       onSynthesizing?.call(job.tag);
       _safeNotify();
 
+      TtsSynthesisResult? synthesized;
       try {
         final result = await job.ttsService.synthesize(
           text: job.text,
@@ -147,6 +153,7 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
           prefix: job.prefix,
           suffix: job.suffix,
         );
+        synthesized = result;
         if (_disposed || epochAtStart != _stopEpoch) continue;
 
         _lastResult = result;
@@ -164,6 +171,9 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
           onError?.call(e, job.tag);
         }
       } finally {
+        if (discardWavAfterUse && synthesized != null) {
+          await job.ttsService.discardTemporaryWav(synthesized.wavPath);
+        }
         _cancelPlayback = null;
         _isPlaying = false;
         _activeTag = null;
@@ -175,6 +185,8 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
     _isProcessing = false;
     _isPlaying = false;
     _activeTag = null;
+    _drained = null;
+    drained.complete();
     if (!_disposed) {
       onIdle?.call();
       notifyListeners();
@@ -191,6 +203,11 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
     final stopping = _stopping ??= _stopBackend();
     _safeNotify();
     return stopping;
+  }
+
+  Future<void> stopAndDrain() async {
+    await stop();
+    await _drained?.future;
   }
 
   Future<void> _stopBackend() async {

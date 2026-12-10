@@ -397,8 +397,19 @@ std::string LlamaTranslator::BuildPrompt(const std::string& source_text) {
 
 LlamaTranslator::DecodeResult
 LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
-                           TokenCallback on_token) {
+                           TokenCallback on_token,
+                           const CancelCheck& cancelled) {
     DecodeResult result{};
+    const auto should_stop = [&] {
+        if (!cancelled || !cancelled()) return false;
+        llama_memory_clear(llama_get_memory(ctx_), true);
+        last_tokens_.clear();
+        sys_prompt_cached_ = false;
+        result.cancelled = true;
+        error_.clear();
+        return true;
+    };
+    if (should_stop()) return result;
     result.tokens.reserve(config_.max_tokens > 0 ? static_cast<size_t>(config_.max_tokens) : 0);
 
     if (input_tokens.empty()) {
@@ -507,9 +518,11 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
         return result;
     }
     {
-        const int32_t n_batch_limit = std::max(1, config_.n_batch);
+        const int32_t n_batch_limit = std::max(
+            1, cancelled ? std::min(128, config_.n_batch) : config_.n_batch);
         size_t total_tokens = prompt_tokens.size();
         for (size_t i = 0; i < total_tokens; i += static_cast<size_t>(n_batch_limit)) {
+            if (should_stop()) return result;
             size_t chunk_size = std::min(static_cast<size_t>(n_batch_limit), total_tokens - i);
             llama_batch batch = llama_batch_init(static_cast<int32_t>(chunk_size), 0, 1);
             batch.n_tokens = static_cast<int32_t>(chunk_size);
@@ -522,12 +535,13 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
                 batch.logits[j] = (i + j == total_tokens - 1);
             }
 
-            if (llama_decode(ctx_, batch) != 0) {
+            const int decode_status = llama_decode(ctx_, batch);
+            llama_batch_free(batch);
+            if (should_stop()) return result;
+            if (decode_status != 0) {
                 error_ = "llama_decode failed on prompt chunk starting at " + std::to_string(i);
-                llama_batch_free(batch);
                 return result;
             }
-            llama_batch_free(batch);
         }
         if (config_.chat_mode) {
             sys_prompt_cached_ = true;
@@ -555,6 +569,7 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
 
     llama_token next_token;
     for (int i = 0; i < config_.max_tokens; i++) {
+        if (should_stop()) return result;
         if (i == 0 && prompt_ends_with_think) {
             float* logits = llama_get_logits_ith(ctx_, -1);
             if (logits && eos_token_ >= 0 && eos_token_ < n_vocab) {
@@ -575,7 +590,9 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
         single.token[0] = next_token;
         single.pos[0] = static_cast<llama_pos>(input_tokens.size() + i);
 
-        if (llama_decode(ctx_, single) != 0) {
+        const int decode_status = llama_decode(ctx_, single);
+        if (should_stop()) return result;
+        if (decode_status != 0) {
             error_ = "llama_decode failed at token " + std::to_string(i);
             return result;
         }
@@ -591,6 +608,7 @@ LlamaTranslator::RunDecode(const std::vector<int32_t>& input_tokens,
     }
 
     auto t_decode_end = std::chrono::high_resolution_clock::now();
+    if (should_stop()) return result;
     result.decode_ms = std::chrono::duration<double, std::milli>(
         t_decode_end - t_decode_start).count();
 
@@ -645,17 +663,26 @@ std::string LlamaTranslator::Translate(const std::string& source_text) {
 }
 
 std::string LlamaTranslator::TranslateStreaming(const std::string& source_text,
-                                                TokenCallback on_token) {
+                                                TokenCallback on_token,
+                                                const CancelCheck& cancelled) {
     error_.clear();
 
     try {
+        if (cancelled && cancelled()) return R"({"cancelled":true})";
         std::string prompt = BuildPrompt(source_text);
         if (prompt.empty()) return "";
 
         LlamaTokenizer tokenizer(vocab_);
         std::vector<int32_t> input_tokens = tokenizer.Encode(prompt, true);
 
-        DecodeResult result = RunDecode(input_tokens, on_token);
+        DecodeResult result = RunDecode(input_tokens, on_token, cancelled);
+        if (result.cancelled) return R"({"cancelled":true})";
+        if (cancelled && !error_.empty()) {
+            llama_memory_clear(llama_get_memory(ctx_), true);
+            last_tokens_.clear();
+            sys_prompt_cached_ = false;
+            return "";
+        }
 
         std::string output = tokenizer.Decode(result.tokens);
         if (!config_.enable_thinking) {

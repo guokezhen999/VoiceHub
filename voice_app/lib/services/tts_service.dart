@@ -421,6 +421,15 @@ class TtsService {
     }
   }
 
+  Future<void> discardTemporaryWav(String path) async {
+    if (!_generatedWavPaths.remove(path)) return;
+    try {
+      await File(path).delete();
+    } on FileSystemException {
+      if (await File(path).exists()) _generatedWavPaths.add(path);
+    }
+  }
+
   void _cleanupStaleTempTtsFiles() {
     getTemporaryDirectory().then((dir) async {
       if (!await dir.exists()) return;

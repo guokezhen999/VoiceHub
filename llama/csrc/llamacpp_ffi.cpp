@@ -4,7 +4,9 @@
 #include "llamacpp_translator.h"
 #include "llamacpp_asr.h"
 
+#include <atomic>
 #include <memory>
+#include <new>
 #include <string>
 
 // ---------------------------------------------------------------------------
@@ -20,6 +22,10 @@ struct LlamaTranslatorHandle {
 struct LlamaAsrHandle {
     LlamaAsr asr;
     bool ready = false;
+};
+
+struct LlamaCancelToken {
+    std::atomic<bool> requested{false};
 };
 
 // ---------------------------------------------------------------------------
@@ -99,6 +105,29 @@ const char* llamacpp_translate_streaming(
     llamacpp_token_callback on_token,
     void* user_data)
 {
+    return llamacpp_chat_streaming_cancellable(handle, source_text, on_token,
+                                                user_data, nullptr);
+}
+
+LlamaCancelToken* llamacpp_create_cancel_token(void) {
+    return new (std::nothrow) LlamaCancelToken;
+}
+
+void llamacpp_request_cancel(LlamaCancelToken* token) {
+    if (token) token->requested.store(true, std::memory_order_relaxed);
+}
+
+void llamacpp_destroy_cancel_token(LlamaCancelToken* token) {
+    delete token;
+}
+
+const char* llamacpp_chat_streaming_cancellable(
+    LlamaTranslatorHandle* handle,
+    const char* source_text,
+    llamacpp_token_callback on_token,
+    void* user_data,
+    const LlamaCancelToken* token)
+{
     VOICEHUB_FFI_TRY
         ClearLastError();
 
@@ -115,8 +144,18 @@ const char* llamacpp_translate_streaming(
             };
         }
 
+        if (token && !handle->config.chat_mode) {
+            SetLastError("Cancellable requests require chat mode");
+            return nullptr;
+        }
+        LlamaTranslator::CancelCheck cancelled;
+        if (token) {
+            cancelled = [token] {
+                return token->requested.load(std::memory_order_relaxed);
+            };
+        }
         std::string result = handle->translator.TranslateStreaming(
-            source_text ? source_text : "", cpp_callback);
+            source_text ? source_text : "", cpp_callback, cancelled);
         if (result.empty() && !handle->translator.LastError().empty()) {
             SetLastError(handle->translator.LastError());
             return nullptr;

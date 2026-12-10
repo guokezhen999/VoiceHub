@@ -74,6 +74,7 @@ class NmtIsolateClient {
     required void Function(TInit) entryPoint,
     required TInit Function(SendPort sendPort) buildInit,
     Duration releaseTimeout = const Duration(seconds: 10),
+    void Function()? onWorkerExit,
   }) async {
     await release(timeout: releaseTimeout);
 
@@ -81,10 +82,23 @@ class NmtIsolateClient {
     _worker = await Isolate.spawn<TInit>(
       entryPoint,
       buildInit(_workerReceivePort!.sendPort),
+      onExit: _workerReceivePort!.sendPort,
     );
 
     final completer = Completer<void>();
     _workerSub = _workerReceivePort!.listen((message) {
+      if (message == null) {
+        _worker = null;
+        _workerSendPort = null;
+        if (!completer.isCompleted) {
+          completer.completeError(StateError('Inference worker exited during initialization.'));
+        }
+        if (_shutdownCompleter case final shutdown? when !shutdown.isCompleted) {
+          shutdown.complete();
+        }
+        onWorkerExit?.call();
+        return;
+      }
       if (message == kNmtShutdownDone) {
         if (_shutdownCompleter != null && !_shutdownCompleter!.isCompleted) {
           _shutdownCompleter!.complete();

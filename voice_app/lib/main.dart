@@ -20,6 +20,7 @@ import 'package:voice_app/ui/screens/dual_dialogue_screen.dart';
 import 'package:voice_app/ui/screens/simultaneous_translation_screen.dart';
 import 'package:voice_app/ui/screens/translation_screen.dart';
 import 'package:voice_app/ui/screens/tts_screen.dart';
+import 'package:voice_app/ui/screens/voice_chat_screen.dart';
 import 'package:voice_app/ui/widgets/grid_menu_card.dart';
 import 'package:voice_app/ui/widgets/model_management_sheet.dart';
 import 'package:voice_app/ui/widgets/settings/settings_sheet.dart';
@@ -308,6 +309,22 @@ class _MyHomePageState extends State<MyHomePage> {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 95,
+                width: double.infinity,
+                child: GridMenuCard(
+                  title: 'Full-Duplex AI Voice Chat (全双工 AI 对话)',
+                  description: 'Offline voice chat with hands-free interruption',
+                  icon: Icons.spatial_audio_off_rounded,
+                  gradientColors: const [Color(0xFF005C97), Color(0xFF363795)],
+                  onTap: () => _pushToolScreen(
+                    appBarTitle: 'Full-Duplex AI Voice Chat',
+                    listenPerfMetrics: false,
+                    bodyBuilder: (_) => const VoiceChatScreen(),
+                  ),
+                ),
               ),
               const SizedBox(height: 16),
               SizedBox(

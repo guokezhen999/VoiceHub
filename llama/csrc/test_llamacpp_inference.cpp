@@ -11,14 +11,65 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <memory>
 #include <string>
+#include <thread>
 
 #include "llamacpp_translator.h"
 #include "llamacpp_config.h"
+#include "llamacpp_ffi.h"
+
+int TestChatCancellation(const char* model_path, int gpu_layers) {
+    using Translator = std::unique_ptr<LlamaTranslatorHandle, decltype(&llamacpp_destroy_translator)>;
+    using Token = std::unique_ptr<LlamaCancelToken, decltype(&llamacpp_destroy_cancel_token)>;
+    using Result = std::unique_ptr<const char, decltype(&llamacpp_free_string)>;
+    Translator translator(llamacpp_create_translator(model_path, "", "", 2048,
+                          4, gpu_layers, 128, 2, "You are a helpful assistant."),
+                          llamacpp_destroy_translator);
+    if (!translator) {
+        fprintf(stderr, "Failed to load model: %s\n", llamacpp_last_error());
+        return 1;
+    }
+
+    const char* prompt = R"([{"role":"user","content":"Write a detailed story about a fox."}])";
+    for (const bool cancel_before_start : {true, false}) {
+        Token token(llamacpp_create_cancel_token(), llamacpp_destroy_cancel_token);
+        if (!token) return 1;
+        struct Request {
+            LlamaCancelToken* token;
+            int callbacks;
+        } request{token.get(), 0};
+        if (cancel_before_start) llamacpp_request_cancel(token.get());
+        Result cancelled(llamacpp_chat_streaming_cancellable(
+            translator.get(), prompt,
+            [](const char*, void* state) {
+                auto* request = static_cast<Request*>(state);
+                ++request->callbacks;
+                std::thread(llamacpp_request_cancel, request->token).join();
+            }, &request, token.get()), llamacpp_free_string);
+        if (!cancelled || std::string(cancelled.get()) != R"({"cancelled":true})" ||
+            request.callbacks != (cancel_before_start ? 0 : 1)) {
+            fprintf(stderr, "Chat failed to stop at the cancellation boundary.\n");
+            return 1;
+        }
+    }
+
+    Token token(llamacpp_create_cancel_token(), llamacpp_destroy_cancel_token);
+    const char* next_prompt = R"([{"role":"user","content":"Say hello in one sentence."}])";
+    Result next(llamacpp_chat_streaming_cancellable(translator.get(), next_prompt,
+                nullptr, nullptr, token.get()), llamacpp_free_string);
+    if (!token || !next || std::string(next.get()).find("\"text\":\"\"") != std::string::npos ||
+        std::string(next.get()).find("\"text\":") == std::string::npos) {
+        fprintf(stderr, "A new chat request did not produce a reply after cancellation.\n");
+        return 1;
+    }
+    fprintf(stderr, "Chat cancellation and model reuse passed.\n");
+    return 0;
+}
 
 int main(int argc, char* argv[]) {
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s <model.gguf> <source_text> [n_gpu_layers] [n_batch]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <model.gguf> <source_text|--cancel-chat> [n_gpu_layers] [n_batch]\n", argv[0]);
         fprintf(stderr, "  n_gpu_layers: GPU offload layers, -1=all (default: -1)\n");
         fprintf(stderr, "  n_batch:      prompt batch size (default: 512)\n");
         return 1;
@@ -28,6 +79,9 @@ int main(int argc, char* argv[]) {
     const char* source_text = argv[2];
     int n_gpu_layers = argc > 3 ? atoi(argv[3]) : -1;
     int n_batch      = argc > 4 ? atoi(argv[4]) : 512;
+    if (std::string(source_text) == "--cancel-chat") {
+        return TestChatCancellation(model_path, n_gpu_layers);
+    }
 
     fprintf(stderr, "=== llama.cpp NMT C++ inference test ===\n");
     fprintf(stderr, "Model:        %s\n", model_path);

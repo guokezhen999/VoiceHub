@@ -13,6 +13,7 @@ extern "C" {
 // Opaque handle to a Llama translator instance.
 typedef struct LlamaTranslatorHandle LlamaTranslatorHandle;
 typedef struct LlamaAsrHandle LlamaAsrHandle;
+typedef struct LlamaCancelToken LlamaCancelToken;
 
 // Callback invoked for each token during streaming translation.
 // partial_text is the cumulative detokenized text generated so far.
@@ -58,6 +59,16 @@ const char* llamacpp_translate_streaming(
     const char* source_text,
     llamacpp_token_callback on_token,
     void* user_data);
+
+LlamaCancelToken* llamacpp_create_cancel_token(void);
+void llamacpp_request_cancel(LlamaCancelToken* token);
+void llamacpp_destroy_cancel_token(LlamaCancelToken* token);
+const char* llamacpp_chat_streaming_cancellable(
+    LlamaTranslatorHandle* handle,
+    const char* source_text,
+    llamacpp_token_callback on_token,
+    void* user_data,
+    const LlamaCancelToken* token);
 
 // Check if the translator is ready.
 int32_t llamacpp_is_ready(const LlamaTranslatorHandle* handle);

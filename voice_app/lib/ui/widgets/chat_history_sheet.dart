@@ -4,15 +4,17 @@ import 'package:voice_app/services/chat_history_store.dart';
 /// Bottom sheet listing saved LLM chat sessions for load / delete / preview.
 class ChatHistorySheet extends StatefulWidget {
   final String? currentSessionId;
-  final Future<void> Function(ChatHistorySession session) onLoad;
+  final Future<void> Function(ChatHistorySession session)? onLoad;
   final Future<void> Function(String id)? onDeleted;
+  final ChatHistoryKind kind;
 
   const ChatHistorySheet({
-    Key? key,
+    super.key,
     this.currentSessionId,
-    required this.onLoad,
+    this.onLoad,
     this.onDeleted,
-  }) : super(key: key);
+    this.kind = ChatHistoryKind.text,
+  });
 
   @override
   State<ChatHistorySheet> createState() => _ChatHistorySheetState();
@@ -31,7 +33,7 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
 
   Future<void> _reload() async {
     setState(() => _loading = true);
-    final items = await ChatHistoryStore.list();
+    final items = await ChatHistoryStore.list(kind: widget.kind);
     if (!mounted) return;
     setState(() {
       _items = items;
@@ -66,7 +68,7 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
         }
         return;
       }
-      await widget.onLoad(session);
+      await widget.onLoad?.call(session);
       if (mounted) Navigator.of(context).pop();
     } finally {
       if (mounted) setState(() => _busyId = null);
@@ -152,10 +154,10 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
             padding: const EdgeInsets.fromLTRB(20, 16, 8, 8),
             child: Row(
               children: [
-                const Expanded(
+                Expanded(
                   child: Text(
-                    'Chat History',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
+                    widget.kind == ChatHistoryKind.voice ? 'Voice Chat History' : 'Chat History',
+                    style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Color(0xFF2D3748)),
                   ),
                 ),
                 IconButton(
@@ -171,7 +173,7 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(
-                'Use Preview / Load / Delete on each row',
+                widget.onLoad == null ? 'Use Preview / Delete on each row' : 'Use Preview / Load / Delete on each row',
                 style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
               ),
             ),
@@ -236,7 +238,7 @@ class _ChatHistorySheetState extends State<ChatHistorySheet> {
                                           onPressed: () => _previewItem(item),
                                           icon: const Icon(Icons.visibility_outlined, color: Color(0xFF1E3C72), size: 20),
                                         ),
-                                        IconButton(
+                                        if (widget.onLoad != null) IconButton(
                                           visualDensity: VisualDensity.compact,
                                           tooltip: 'Load into chat',
                                           onPressed: () => _loadItem(item),
@@ -365,7 +367,7 @@ class _ChatHistoryPreviewSheet extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                isUser ? 'User' : (message.isError ? 'Error' : 'Assistant'),
+                                isUser ? 'User' : (message.isError ? 'Error' : (message.isInterrupted ? 'Assistant · Interrupted' : 'Assistant')),
                                 style: TextStyle(
                                   fontSize: 11,
                                   fontWeight: FontWeight.bold,

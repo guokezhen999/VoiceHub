@@ -1,7 +1,16 @@
 import 'package:voice_app/services/json_history_store.dart';
 
+enum ChatHistoryKind {
+  text,
+  voice;
+
+  static ChatHistoryKind fromJson(Object? value) =>
+      value == 'voice' ? voice : text;
+}
+
 /// Lightweight index entry shown in the history list.
 class ChatHistorySummary {
+  final ChatHistoryKind kind;
   final String id;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -10,6 +19,7 @@ class ChatHistorySummary {
   final String? modelName;
 
   const ChatHistorySummary({
+    this.kind = ChatHistoryKind.text,
     required this.id,
     required this.createdAt,
     required this.updatedAt,
@@ -20,6 +30,7 @@ class ChatHistorySummary {
 
   factory ChatHistorySummary.fromJson(Map<String, dynamic> json) {
     return ChatHistorySummary(
+      kind: ChatHistoryKind.fromJson(json['kind']),
       id: json['id'] as String,
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
@@ -30,6 +41,7 @@ class ChatHistorySummary {
   }
 
   Map<String, dynamic> toJson() => {
+        if (kind != ChatHistoryKind.text) 'kind': kind.name,
         'id': id,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
@@ -44,12 +56,14 @@ class ChatHistoryMessage {
   final String text;
   final DateTime? timestamp;
   final bool isError;
+  final bool isInterrupted;
 
   const ChatHistoryMessage({
     required this.role,
     required this.text,
     this.timestamp,
     this.isError = false,
+    this.isInterrupted = false,
   });
 
   factory ChatHistoryMessage.fromJson(Map<String, dynamic> json) {
@@ -59,6 +73,7 @@ class ChatHistoryMessage {
       timestamp:
           json['ts'] != null ? DateTime.tryParse(json['ts'] as String) : null,
       isError: json['isError'] == true,
+      isInterrupted: json['isInterrupted'] == true,
     );
   }
 
@@ -67,11 +82,13 @@ class ChatHistoryMessage {
         'text': text,
         if (timestamp != null) 'ts': timestamp!.toIso8601String(),
         if (isError) 'isError': true,
+        if (isInterrupted) 'isInterrupted': true,
       };
 }
 
 /// Full chat session persisted under `history/chat/sessions/<id>.json`.
 class ChatHistorySession {
+  final ChatHistoryKind kind;
   final String id;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -80,6 +97,7 @@ class ChatHistorySession {
   final List<ChatHistoryMessage> messages;
 
   const ChatHistorySession({
+    this.kind = ChatHistoryKind.text,
     required this.id,
     required this.createdAt,
     required this.updatedAt,
@@ -91,6 +109,7 @@ class ChatHistorySession {
   int get messageCount => messages.length;
 
   ChatHistorySummary toSummary() => ChatHistorySummary(
+        kind: kind,
         id: id,
         createdAt: createdAt,
         updatedAt: updatedAt,
@@ -105,6 +124,7 @@ class ChatHistorySession {
             ChatHistoryMessage.fromJson(Map<String, dynamic>.from(e as Map)))
         .toList();
     return ChatHistorySession(
+      kind: ChatHistoryKind.fromJson(json['kind']),
       id: json['id'] as String,
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: DateTime.parse(json['updatedAt'] as String),
@@ -115,6 +135,7 @@ class ChatHistorySession {
   }
 
   Map<String, dynamic> toJson() => {
+        if (kind != ChatHistoryKind.text) 'kind': kind.name,
         'id': id,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
@@ -144,7 +165,12 @@ class ChatHistoryStore {
   static String newId() => _store.newId();
 
   /// Returns summaries sorted by [ChatHistorySummary.updatedAt] descending.
-  static Future<List<ChatHistorySummary>> list() => _store.list();
+  static Future<List<ChatHistorySummary>> list({ChatHistoryKind? kind}) async {
+    final sessions = await _store.list();
+    return kind == null
+        ? sessions
+        : sessions.where((session) => session.kind == kind).toList();
+  }
 
   static Future<ChatHistorySession?> load(String id) => _store.load(id);
 

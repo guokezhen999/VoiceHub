@@ -17,6 +17,7 @@ public:
     // Callback invoked for each generated token during streaming translation.
     // partial_text is the cumulative detokenized text generated so far.
     using TokenCallback = std::function<void(const std::string& partial_text)>;
+    using CancelCheck = std::function<bool()>;
 
     LlamaTranslator();
     ~LlamaTranslator();
@@ -38,7 +39,8 @@ public:
 
     // Translate with per-token streaming callbacks.
     std::string TranslateStreaming(const std::string& source_text,
-                                   TokenCallback on_token);
+                                   TokenCallback on_token,
+                                   const CancelCheck& cancelled = {});
 
     // Get the last error message.
     std::string LastError() const;
@@ -52,9 +54,11 @@ private:
         std::vector<int32_t> tokens;
         double prompt_ms;
         double decode_ms;
+        bool cancelled;
     };
     DecodeResult RunDecode(const std::vector<int32_t>& input_tokens,
-                           TokenCallback on_token);
+                           TokenCallback on_token,
+                           const CancelCheck& cancelled = {});
 
     // Format result as JSON.
     std::string FormatResult(const std::string& text,

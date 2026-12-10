@@ -26,6 +26,7 @@ VoiceHub is a powerful cross-platform Flutter application providing dedicated **
 ### 🌟 Features
 - 🎙️ **Real-time Speech Recognition (ASR)**: High-accuracy, offline speech-to-text processing.
 - 🔊 **Text-to-Speech (TTS)**: Natural and fast offline voice generation.
+- 🎙️ **Full-Duplex AI Voice Chat**: Select a streaming Sherpa ASR, GGUF chat, and TTS model on iOS or macOS. Start once, speak to interrupt replies, and review the local text history. No microphone recordings are saved.
 - 🌐 **Neural Machine Translation (NMT)**: Powered by local LLMs (llama.cpp) and Opus-MT for high-quality, rapid text translation.
 - 🔗 **Cascade Voice Translation**: A robust ASR-to-MT pipeline. Features a clean interface displaying original and translated text blocks in real-time.
 - 📄 **Offline Audio File Translation**: Import audio and video files for fast, fully offline transcription and translation without size limits.
@@ -105,6 +106,7 @@ VoiceHub 是一款强大的跨平台 Flutter 应用，目前已提供原生的 *
 ### 🌟 功能详细
 - 🎙️ **实时语音识别 (ASR)**：高精度的离线流式与非流式语音转文本能力。
 - 🔊 **语音合成 (TTS)**：自然、极速的离线语音生成。
+- 🎙️ **全双工 AI 对话**：在 iOS 或 macOS 上选择流式 Sherpa ASR、GGUF 聊天模型和 TTS 模型，一次开启后即可持续对话，开口打断播报。仅保留本地文字历史，不保存录音。
 - 🌐 **机器翻译 (NMT)**：基于本地大语言模型 (llama.cpp) 和 Opus-MT，提供高质量的文本翻译。
 - 🔗 **级联语音翻译 (Cascade Translation)**：结合 ASR 与 MT 的标准翻译流水线。界面直观展示实时双语对照翻译结果。
 - 📄 **离线文件翻译**：支持导入本地音视频文件，快速进行离线语音提取、转写与翻译。
