@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:record/record.dart';
 
 import 'package:voice_app/ffi/voice_engine_ffi_bridge.dart';
 import 'package:voice_app/models/model_manager.dart';
@@ -13,6 +11,7 @@ import 'package:voice_app/services/cascade_history_store.dart';
 import 'package:voice_app/services/llama_nmt_service.dart';
 import 'package:voice_app/services/native_nmt_service.dart';
 import 'package:voice_app/services/nmt_service_common.dart';
+import 'package:voice_app/services/translation_audio_session.dart';
 import 'package:voice_app/services/tts_playback_queue.dart';
 import 'package:voice_app/services/tts_service.dart';
 import 'package:voice_app/utils/audio_utils.dart';
@@ -39,11 +38,13 @@ class CascadeTranslationController extends ChangeNotifier {
   NmtBackend? _nmtBackend;
   final AsrService _asr = AsrService();
   final TtsService _ttsService = TtsService();
-  final AudioRecorder _audioRecorder = AudioRecorder();
+  final TranslationAudioSession _audio = TranslationAudioSession();
   late final TtsPlaybackQueue<void> _ttsQueue;
 
-  StreamSubscription<RecordState>? _recordSub;
-  StreamSubscription<Uint8List>? _audioStreamSub;
+  TranslationRecording? _recording;
+  Completer<void>? _micChange;
+  bool _suppressAutoTts = false;
+  final void Function(String message)? onAudioInterrupted;
 
   bool _disposed = false;
 
@@ -101,8 +102,9 @@ class CascadeTranslationController extends ChangeNotifier {
   int _recordedSampleCount = 0;
   bool _hasSavedCurrentSession = false;
 
-  CascadeTranslationController() {
+  CascadeTranslationController({this.onAudioInterrupted}) {
     _ttsQueue = TtsPlaybackQueue<void>(
+      backend: _audio.playbackBackend,
       onSynthesizing: (_) {
         _pipelineStatus = 'Synthesizing speech...';
         _safeNotify();
@@ -115,7 +117,9 @@ class CascadeTranslationController extends ChangeNotifier {
         _safeNotify();
       },
       onError: (e, _) {
+        if (e is TtsPlaybackInterrupted) _suppressAutoTts = true;
         _pipelineStatus = 'TTS error: $e';
+        if (!_isRecording) onAudioInterrupted?.call(_pipelineStatus);
         _safeNotify();
       },
       onIdle: () {
@@ -126,11 +130,6 @@ class CascadeTranslationController extends ChangeNotifier {
       },
     );
     _ttsQueue.addListener(_safeNotify);
-
-    _recordSub = _audioRecorder.onStateChanged().listen((recordState) {
-      _isRecording = recordState == RecordState.record;
-      _safeNotify();
-    });
 
     loadModels();
     ModelManager.changeNotifier.addListener(loadModels);
@@ -144,6 +143,7 @@ class CascadeTranslationController extends ChangeNotifier {
   String get selectedTargetLang => _selectedTargetLang;
   String get mtMode => _mtMode;
   bool get useTts => _useTts;
+  bool get canChangeTts => !_isRecording && _micChange == null;
 
   ModelInfo? get selectedAsrModel => _selectedAsrModel;
   ModelInfo? get selectedNmtModel => _selectedNmtModel;
@@ -336,8 +336,10 @@ class CascadeTranslationController extends ChangeNotifier {
   }
 
   void setUseTts(bool enabled) {
+    if (!canChangeTts) return;
     _useTts = enabled;
     if (!enabled) {
+      unawaited(_ttsQueue.stop());
       _deinitializeTts();
     }
     _updateSelectedModels();
@@ -383,6 +385,7 @@ class CascadeTranslationController extends ChangeNotifier {
   }
 
   Future<void> deinitializeAll() async {
+    await _stopRecording(flush: false);
     _deinitializeAsr();
     await _deinitializeMt();
     _deinitializeTts();
@@ -495,50 +498,78 @@ class CascadeTranslationController extends ChangeNotifier {
 
   /// Starts microphone recording. Returns an error message if blocked, else null.
   Future<String?> startRecording() async {
+    if (_disposed || _micChange != null || _recording != null) return null;
     if (!isEnginesReady) {
       return 'Please initialize the engines first!';
     }
 
+    final change = _micChange = Completer<void>();
+    _safeNotify();
     try {
-      if (await _audioRecorder.hasPermission()) {
-        await _ttsQueue.stop();
-        await _asr.reset();
-        if (_disposed) return null;
-
-        _mtText = '';
-        _currentAsrResult = '';
-        _currentStep = 1;
-        _pipelineStatus = 'Listening...';
-
-        _sentenceQueue.clear();
-        _isProcessingQueue = false;
-
-        _mtInputTokens = null;
-        _mtEncoderMs = null;
-        _mtDecoderTokens = null;
-        _mtDecoderTokensPerSec = null;
-        _ttsElapsedSec = null;
-        _ttsAudioDurationSec = null;
-        _ttsRtf = null;
-
-        _sessionAudioChunks.clear();
-        _recordedSampleCount = 0;
-        _hasSavedCurrentSession = false;
-        _safeNotify();
-
-        _audioStreamSub = await _asr.startStream(
-          _audioRecorder,
-          _onAsrPoll,
-          onAudioSamples: (samples) {
-            _sessionAudioChunks.add(samples);
-            _recordedSampleCount += samples.length;
-          },
-        );
+      if (!await _audio.requestPermission(useTts: _useTts)) {
+        return 'Microphone permission is required.';
       }
+      if (_disposed) return null;
+      await _ttsQueue.stop();
+      if (_disposed) return null;
+      await _asr.reset();
+      if (_disposed) return null;
+
+      _mtText = '';
+      _currentAsrResult = '';
+      _currentStep = 1;
+      _pipelineStatus = 'Listening...';
+
+      _sentenceQueue.clear();
+      _isProcessingQueue = false;
+
+      _mtInputTokens = null;
+      _mtEncoderMs = null;
+      _mtDecoderTokens = null;
+      _mtDecoderTokensPerSec = null;
+      _ttsElapsedSec = null;
+      _ttsAudioDurationSec = null;
+      _ttsRtf = null;
+
+      _sessionAudioChunks.clear();
+      _recordedSampleCount = 0;
+      _hasSavedCurrentSession = false;
+      _suppressAutoTts = false;
+
+      final started = await _audio.startRecording(
+        useTts: _useTts,
+        asr: _asr,
+        onPoll: _onAsrPoll,
+        onSamples: (samples) {
+          _sessionAudioChunks.add(samples);
+          _recordedSampleCount += samples.length;
+        },
+      );
+      if (_disposed) {
+        await started.cancel();
+        return null;
+      }
+      _recording = started;
+      _isRecording = true;
+      unawaited(started.ended?.then((message) async {
+        if (message == null || _disposed || _recording != started) return;
+        _suppressAutoTts = true;
+        await _ttsQueue.stop();
+        await _stopRecording(flush: true, expected: started);
+        if (_disposed) return;
+        _pipelineStatus = message;
+        onAudioInterrupted?.call(message);
+        _safeNotify();
+      }));
+      return null;
     } catch (e) {
       debugPrint('Cascade ASR Recording Error: $e');
+      return _pipelineStatus = _audio.startError(e, useTts: _useTts);
+    } finally {
+      _micChange = null;
+      change.complete();
+      _safeNotify();
     }
-    return null;
   }
 
   void _appendFinalizedFromPoll(VoiceEnginePollResult r) {
@@ -585,32 +616,46 @@ class CascadeTranslationController extends ChangeNotifier {
     _safeNotify();
   }
 
-  Future<void> stopRecording() async {
-    try {
-      await _audioRecorder.stop();
-      await _audioStreamSub?.cancel();
-      _audioStreamSub = null;
+  Future<void> stopRecording() => _stopRecording(flush: true);
 
+  Future<void> _stopRecording({
+    required bool flush,
+    TranslationRecording? expected,
+  }) async {
+    while (_micChange != null) {
+      await _micChange!.future;
+    }
+    final recording = _recording;
+    if (recording == null ||
+        _disposed ||
+        (expected != null && expected != recording)) {
+      return;
+    }
+    final change = _micChange = Completer<void>();
+    try {
+      await recording.finish(drain: flush);
+      if (_disposed || !flush) return;
       if (_asr.isInitialized) {
         final r = await _asr.flushAndPoll();
+        if (_disposed) return;
         _appendFinalizedFromPoll(r);
       }
 
       _currentAsrResult = '';
       final fullText = _sentences.join(' ').trim();
-      _isRecording = false;
-
       if (fullText.isEmpty && _sentenceQueue.isEmpty && !_isProcessingQueue) {
         _currentStep = 0;
         _pipelineStatus = 'No Speech Detected';
       }
-      _safeNotify();
-
-      if (!_isProcessingQueue) {
-        _checkAndSaveHistory();
-      }
     } catch (e) {
       debugPrint('Cascade Stop Recording Error: $e');
+    } finally {
+      _recording = null;
+      _isRecording = false;
+      _micChange = null;
+      change.complete();
+      _safeNotify();
+      if (!_disposed && flush && !_isProcessingQueue) _checkAndSaveHistory();
     }
   }
 
@@ -677,7 +722,7 @@ class CascadeTranslationController extends ChangeNotifier {
         _safeNotify();
       }
 
-      if (_useTts && !_disposed) {
+      if (_useTts && !_suppressAutoTts && !_disposed) {
         _enqueueTts(finalizedTranslation);
       }
     }
@@ -804,15 +849,16 @@ class CascadeTranslationController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     ModelManager.changeNotifier.removeListener(loadModels);
-    _recordSub?.cancel();
-    _audioStreamSub?.cancel();
+    unawaited(_recording?.cancel());
     _ttsQueue.removeListener(_safeNotify);
     _ttsQueue.dispose();
     _asr.deinitialize();
     _nmtBackend?.release();
     _nmtBackend = null;
     _ttsService.dispose();
-    _audioRecorder.dispose();
+    unawaited(_audio.close().catchError((Object error) {
+      debugPrint('Cascade audio close error: $error');
+    }));
     super.dispose();
   }
 }

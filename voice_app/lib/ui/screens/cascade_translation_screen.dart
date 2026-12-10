@@ -24,7 +24,12 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
   @override
   void initState() {
     super.initState();
-    _controller = CascadeTranslationController();
+    _controller = CascadeTranslationController(onAudioInterrupted: _showAudioError);
+  }
+
+  void _showAudioError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -49,11 +54,7 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
       await _controller.stopRecording();
     } else {
       final err = await _controller.startRecording();
-      if (err != null && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(err)),
-        );
-      }
+      if (err != null) _showAudioError(err);
     }
   }
 
@@ -547,7 +548,9 @@ class _CascadeTranslationScreenState extends State<CascadeTranslationScreen> {
                           Switch(
                             value: _controller.useTts,
                             activeColor: const Color(0xFF1E3C72),
-                            onChanged: _controller.setUseTts,
+                            onChanged: _controller.canChangeTts
+                                ? _controller.setUseTts
+                                : null,
                           ),
                         ],
                       ),

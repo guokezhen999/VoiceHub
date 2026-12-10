@@ -24,6 +24,8 @@ dependencies:
     path: ../llama/flutter/llamacpp_macos
   voice_engine_macos:
     path: ../voice_engine/flutter/voice_engine_macos
+  voice_duplex_audio:
+    path: plugins/voice_duplex_audio
   simulst_macos:
     path: ../simulst/flutter/simulst_macos
   file_picker: ^11.0.2

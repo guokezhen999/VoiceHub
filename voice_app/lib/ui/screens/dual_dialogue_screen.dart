@@ -24,7 +24,15 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
   @override
   void initState() {
     super.initState();
-    _controller = DualDialogueController(onBubbleAdded: _scrollToBottom);
+    _controller = DualDialogueController(
+      onBubbleAdded: _scrollToBottom,
+      onAudioInterrupted: _showAudioError,
+    );
+  }
+
+  void _showAudioError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
 
   @override
@@ -58,11 +66,7 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
 
   Future<void> _onToggleRecording(SpeakerSide side) async {
     final err = await _controller.toggleRecording(side);
-    if (err != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err)),
-      );
-    }
+    if (err != null) _showAudioError(err);
   }
 
   void _openHistory() {
@@ -441,7 +445,9 @@ class _DualDialogueScreenState extends State<DualDialogueScreen> {
                         style: TextStyle(
                             fontSize: 13, fontWeight: FontWeight.w600)),
                     value: _controller.useTts,
-                    onChanged: _controller.setUseTts,
+                    onChanged: _controller.canChangeTts
+                        ? _controller.setUseTts
+                        : null,
                   ),
                   if (_controller.useTts) ...[
                     _dropdownLabel('TTS A ($langA, plays B→A)', 'tts'),

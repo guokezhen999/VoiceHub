@@ -1,8 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:record/record.dart';
 
 import 'package:voice_app/ffi/voice_engine_ffi_bridge.dart';
 import 'package:voice_app/models/model_manager.dart';
@@ -11,6 +9,7 @@ import 'package:voice_app/services/dual_dialogue_history_store.dart';
 import 'package:voice_app/services/llama_nmt_service.dart';
 import 'package:voice_app/services/native_nmt_service.dart';
 import 'package:voice_app/services/nmt_service_common.dart';
+import 'package:voice_app/services/translation_audio_session.dart';
 import 'package:voice_app/services/tts_playback_queue.dart';
 import 'package:voice_app/services/tts_service.dart';
 
@@ -53,11 +52,12 @@ class DialogueBubble {
 /// shared LLM translation, exclusive mic switching, TTS playback queue, and
 /// history persistence.
 class DualDialogueController extends ChangeNotifier {
-  final AudioRecorder _audioRecorder = AudioRecorder();
+  final TranslationAudioSession _audio = TranslationAudioSession();
   late final TtsPlaybackQueue<SpeakerSide> _ttsQueue;
 
-  StreamSubscription<RecordState>? _recordSub;
-  StreamSubscription<Uint8List>? _audioStreamSub;
+  TranslationRecording? _recording;
+  Completer<void>? _micChange;
+  bool _suppressAutoTts = false;
 
   final SideEngines sideA = SideEngines();
   final SideEngines sideB = SideEngines();
@@ -78,7 +78,6 @@ class DualDialogueController extends ChangeNotifier {
 
   bool _isInitializing = false;
   SpeakerSide? _activeSide;
-  bool _isRecording = false;
   String _livePartial = '';
 
   final List<DialogueBubble> _bubbles = [];
@@ -105,19 +104,22 @@ class DualDialogueController extends ChangeNotifier {
 
   bool _disposed = false;
   VoidCallback? onBubbleAdded;
+  final void Function(String message)? onAudioInterrupted;
 
-  DualDialogueController({this.onBubbleAdded}) {
+  DualDialogueController({this.onBubbleAdded, this.onAudioInterrupted}) {
     _ttsQueue = TtsPlaybackQueue<SpeakerSide>(
+      backend: _audio.playbackBackend,
       onError: (e, _) {
         debugPrint('Dual dialogue TTS error: $e');
+        if (e is TtsPlaybackInterrupted) _suppressAutoTts = true;
+        if (!isRecording) {
+          onAudioInterrupted?.call(e is TtsPlaybackInterrupted
+              ? e.message
+              : 'TTS playback failed. Please try again.');
+        }
       },
     );
     _ttsQueue.addListener(_safeNotify);
-
-    _recordSub = _audioRecorder.onStateChanged().listen((recordState) {
-      _isRecording = recordState == RecordState.record;
-      _safeNotify();
-    });
 
     loadModels();
     ModelManager.changeNotifier.addListener(loadModels);
@@ -132,9 +134,10 @@ class DualDialogueController extends ChangeNotifier {
   String get mtMode => _mtMode;
   ModelInfo? get selectedLlmModel => _selectedLlmModel;
   bool get useTts => _useTts;
+  bool get canChangeTts => !isRecording && _micChange == null;
   bool get isInitializing => _isInitializing;
   SpeakerSide? get activeSide => _activeSide;
-  bool get isRecording => _isRecording;
+  bool get isRecording => _recording != null;
   String get livePartial => _livePartial;
   List<DialogueBubble> get bubbles => _bubbles;
   SpeakerSide? get currentlyPlayingSide => _ttsQueue.activeTag;
@@ -340,8 +343,10 @@ class DualDialogueController extends ChangeNotifier {
   }
 
   void setUseTts(bool enabled) {
+    if (!canChangeTts) return;
     _useTts = enabled;
     if (!enabled) {
+      unawaited(_ttsQueue.stop());
       sideA.tts.deinitialize();
       sideB.tts.deinitialize();
     }
@@ -359,7 +364,7 @@ class DualDialogueController extends ChangeNotifier {
 
   Future<void> deinitializeAll({bool stopRecorder = true}) async {
     if (stopRecorder) {
-      await _stopRecordingInternal(flush: false);
+      await _stopRecording(flush: false);
     } else {
       _activeSide = null;
       _livePartial = '';
@@ -503,66 +508,104 @@ class DualDialogueController extends ChangeNotifier {
   // ---- Recording & MT/TTS pipeline -----------------------------------------
 
   Future<String?> toggleRecording(SpeakerSide side) async {
-    if (!isEnginesReady) {
+    if (_disposed || _micChange != null) return null;
+    if (_activeSide != side && !isEnginesReady) {
       return 'Please initialize the engines first!';
     }
 
-    if (_activeSide == side) {
-      await stopRecording();
-      return null;
+    final change = _micChange = Completer<void>();
+    _safeNotify();
+    try {
+      final stopOnly = _activeSide == side;
+      if (_recording != null) await _stopRecordingInternal(flush: true);
+      return stopOnly ? null : await _startRecording(side);
+    } finally {
+      _micChange = null;
+      change.complete();
+      _safeNotify();
     }
-
-    if (_activeSide != null) {
-      await _stopRecordingInternal(flush: true);
-    }
-
-    await _startRecording(side);
-    return null;
   }
 
-  Future<void> _startRecording(SpeakerSide side) async {
-    if (!isEnginesReady || _activeSide != null) return;
+  Future<String?> _startRecording(SpeakerSide side) async {
+    if (_disposed || !isEnginesReady || _activeSide != null) return null;
 
     try {
-      if (!await _audioRecorder.hasPermission()) return;
+      if (!await _audio.requestPermission(useTts: _useTts)) {
+        return 'Microphone permission is required.';
+      }
+      if (_disposed) return null;
 
       final engines = _engines(side);
       await engines.asr.reset();
-      if (_disposed) return;
+      if (_disposed) return null;
       _samplesAtRecordingStart = _recordedSampleCount;
-
-      _activeSide = side;
       _livePartial = '';
-      _safeNotify();
+      _suppressAutoTts = false;
 
-      _audioStreamSub = await engines.asr.startStream(
-        _audioRecorder,
-        (r) => _onAsrPoll(side, r),
-        onAudioSamples: (samples) {
-          _sessionAudioChunks.add(Float32List.fromList(samples));
+      final started = await _audio.startRecording(
+        useTts: _useTts,
+        asr: engines.asr,
+        onPoll: (r) => _onAsrPoll(side, r),
+        onSamples: (samples) {
+          _sessionAudioChunks.add(samples);
           _recordedSampleCount += samples.length;
         },
       );
+      if (_disposed) {
+        await started.cancel();
+        return null;
+      }
+      _recording = started;
+      _activeSide = side;
+      unawaited(started.ended?.then((message) async {
+        if (message == null || _disposed || _recording != started) return;
+        _suppressAutoTts = true;
+        await _ttsQueue.stop();
+        await _stopRecording(flush: true, expected: started);
+        if (!_disposed) onAudioInterrupted?.call(message);
+      }));
     } catch (e) {
       debugPrint('Dual dialogue recording error: $e');
-      _activeSide = null;
+      return _audio.startError(e, useTts: _useTts);
+    }
+    return null;
+  }
+
+  Future<void> stopRecording() => _stopRecording(flush: true);
+
+  Future<void> _stopRecording({
+    required bool flush,
+    TranslationRecording? expected,
+  }) async {
+    while (_micChange != null) {
+      await _micChange!.future;
+    }
+    if (_recording == null ||
+        _disposed ||
+        (expected != null && expected != _recording)) {
+      return;
+    }
+    final change = _micChange = Completer<void>();
+    try {
+      await _stopRecordingInternal(flush: flush);
+    } finally {
+      _micChange = null;
+      change.complete();
       _safeNotify();
     }
   }
-
-  Future<void> stopRecording() => _stopRecordingInternal(flush: true);
 
   Future<void> _stopRecordingInternal({required bool flush}) async {
     final side = _activeSide;
     try {
-      await _audioRecorder.stop();
-      await _audioStreamSub?.cancel();
-      _audioStreamSub = null;
+      await _recording?.finish(drain: flush);
+      if (_disposed) return;
 
       if (flush && side != null) {
         final engines = _engines(side);
         if (engines.asr.isInitialized) {
           final r = await engines.asr.flushAndPoll();
+          if (_disposed) return;
           _consumeFinalized(side, r);
         }
         if (_bubbles.isNotEmpty) {
@@ -571,11 +614,12 @@ class DualDialogueController extends ChangeNotifier {
       }
     } catch (e) {
       debugPrint('Dual dialogue stop error: $e');
+    } finally {
+      _recording = null;
+      _activeSide = null;
+      _livePartial = '';
+      _safeNotify();
     }
-
-    _activeSide = null;
-    _livePartial = '';
-    _safeNotify();
   }
 
   void _onAsrPoll(SpeakerSide side, VoiceEnginePollResult r) {
@@ -683,7 +727,7 @@ class DualDialogueController extends ChangeNotifier {
       _updateBubbleMt(bubbleId, finalized, done: true);
       _persistHistory(immediate: true, writeWav: true);
 
-      if (_useTts && !_disposed) {
+      if (_useTts && !_suppressAutoTts && !_disposed) {
         final ttsSide = side == SpeakerSide.a ? SpeakerSide.b : SpeakerSide.a;
         _enqueueTts(finalized, ttsSide);
       }
@@ -733,7 +777,7 @@ class DualDialogueController extends ChangeNotifier {
     if (!_useTts) return;
 
     await _ttsQueue.stop();
-    if (_isRecording) {
+    if (isRecording && !_audio.supportsDuplex) {
       await stopRecording();
     }
 
@@ -902,11 +946,12 @@ class DualDialogueController extends ChangeNotifier {
     _disposed = true;
     ModelManager.changeNotifier.removeListener(loadModels);
     _persistDebounce?.cancel();
-    _recordSub?.cancel();
-    _audioStreamSub?.cancel();
+    unawaited(_recording?.cancel());
     _ttsQueue.removeListener(_safeNotify);
     _ttsQueue.dispose();
-    _audioRecorder.dispose();
+    unawaited(_audio.close().catchError((Object error) {
+      debugPrint('Dual dialogue audio close error: $error');
+    }));
     sideA.asr.deinitialize();
     sideB.asr.deinitialize();
     sideA.nmt?.release();

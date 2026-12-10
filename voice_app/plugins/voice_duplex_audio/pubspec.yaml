@@ -1,0 +1,22 @@
+name: voice_duplex_audio
+description: Native duplex audio for VoiceHub translation.
+version: 0.0.1
+publish_to: none
+
+environment:
+  sdk: '>=3.1.0 <4.0.0'
+  flutter: '>=3.27.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: VoiceDuplexAudioPlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: VoiceDuplexAudioPlugin
+        sharedDarwinSource: true

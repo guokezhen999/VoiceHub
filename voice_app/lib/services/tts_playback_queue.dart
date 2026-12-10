@@ -30,14 +30,59 @@ class TtsPlaybackJob<TTag> {
   });
 }
 
+abstract interface class TtsPlaybackBackend {
+  Future<void> playWav(String path);
+  Future<void> stop();
+}
+
+class TtsPlaybackInterrupted implements Exception {
+  const TtsPlaybackInterrupted(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
+}
+
+class _AudioPlayerBackend implements TtsPlaybackBackend {
+  ({AudioPlayer player, Completer<void> done})? _active;
+
+  @override
+  Future<void> playWav(String path) async {
+    final player = AudioPlayer();
+    final done = Completer<void>();
+    _active = (player: player, done: done);
+    final subscription = player.onPlayerComplete.listen((_) {
+      if (!done.isCompleted) done.complete();
+    });
+    try {
+      await player.play(DeviceFileSource(path));
+      await done.future;
+    } finally {
+      if (_active?.player == player) _active = null;
+      await subscription.cancel();
+      await player.dispose();
+    }
+  }
+
+  @override
+  Future<void> stop() async {
+    final active = _active;
+    if (active == null) return;
+    try {
+      await active.player.stop();
+    } finally {
+      if (!active.done.isCompleted) active.done.complete();
+    }
+  }
+}
+
 /// Reusable non-blocking sequential TTS synthesis and audio playback queue.
-///
-/// Encapsulates [AudioPlayer], player-state completion signaling
-/// (`_playCompleter`), queue draining, [stop], and [dispose].
 class TtsPlaybackQueue<TTag> extends ChangeNotifier {
-  final AudioPlayer _audioPlayer = AudioPlayer();
-  StreamSubscription<PlayerState>? _playerStateSub;
-  Completer<void>? _playCompleter;
+  final TtsPlaybackBackend _backend;
+  Completer<void>? _cancelPlayback;
+  Future<void>? _stopping;
+  bool _draining = false;
 
   final List<TtsPlaybackJob<TTag>> _queue = [];
   bool _isProcessing = false;
@@ -53,30 +98,18 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
   final VoidCallback? onIdle;
 
   TtsPlaybackQueue({
+    TtsPlaybackBackend? backend,
     this.onSynthesizing,
     this.onSynthesized,
     this.onError,
     this.onIdle,
-  }) {
-    _playerStateSub = _audioPlayer.onPlayerStateChanged.listen((state) {
-      if (state == PlayerState.completed || state == PlayerState.stopped) {
-        _completePlayback();
-      }
-    });
-  }
+  }) : _backend = backend ?? _AudioPlayerBackend();
 
   bool get isProcessing => _isProcessing;
   bool get isPlaying => _isPlaying;
   bool get isActive => _isProcessing || _isPlaying;
   TTag? get activeTag => _activeTag;
   TtsSynthesisResult? get lastResult => _lastResult;
-
-  void _completePlayback() {
-    if (_playCompleter != null && !_playCompleter!.isCompleted) {
-      _playCompleter!.complete();
-    }
-    _playCompleter = null;
-  }
 
   void _safeNotify() {
     if (!_disposed) {
@@ -92,15 +125,15 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
   }
 
   Future<void> _processQueue() async {
-    if (_isProcessing || _disposed) return;
-    _isProcessing = true;
-    _safeNotify();
+    if (_draining || _stopping != null || _disposed || _queue.isEmpty) return;
+    _draining = true;
 
-    while (_queue.isNotEmpty && !_disposed) {
+    while (_queue.isNotEmpty && _stopping == null && !_disposed) {
       final epochAtStart = _stopEpoch;
       final job = _queue.removeAt(0);
       if (!job.ttsService.isInitialized) continue;
 
+      _isProcessing = true;
       _activeTag = job.tag;
       onSynthesizing?.call(job.tag);
       _safeNotify();
@@ -114,27 +147,31 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
           prefix: job.prefix,
           suffix: job.suffix,
         );
-        if (_disposed || epochAtStart != _stopEpoch) break;
+        if (_disposed || epochAtStart != _stopEpoch) continue;
 
         _lastResult = result;
         _isPlaying = true;
         onSynthesized?.call(result, job.tag);
         _safeNotify();
 
-        _playCompleter = Completer<void>();
-        await _audioPlayer.play(DeviceFileSource(result.wavPath));
-        await _playCompleter?.future;
+        if (_disposed || epochAtStart != _stopEpoch) continue;
+        final cancellation = _cancelPlayback = Completer<void>();
+        await Future.any(
+            [_backend.playWav(result.wavPath), cancellation.future]);
       } catch (e) {
         if (!_disposed && epochAtStart == _stopEpoch) {
+          if (e is TtsPlaybackInterrupted) _queue.clear();
           onError?.call(e, job.tag);
         }
       } finally {
+        _cancelPlayback = null;
         _isPlaying = false;
         _activeTag = null;
         _safeNotify();
       }
     }
 
+    _draining = false;
     _isProcessing = false;
     _isPlaying = false;
     _activeTag = null;
@@ -145,28 +182,33 @@ class TtsPlaybackQueue<TTag> extends ChangeNotifier {
   }
 
   /// Stops current playback and clears all pending queued jobs.
-  Future<void> stop() async {
+  Future<void> stop() {
     _stopEpoch++;
     _queue.clear();
-    try {
-      await _audioPlayer.stop();
-    } catch (_) {}
-    _completePlayback();
     _isProcessing = false;
     _isPlaying = false;
     _activeTag = null;
+    final stopping = _stopping ??= _stopBackend();
     _safeNotify();
+    return stopping;
+  }
+
+  Future<void> _stopBackend() async {
+    final cancellation = _cancelPlayback;
+    try {
+      await Future<void>.sync(_backend.stop);
+    } catch (_) {
+    } finally {
+      cancellation?.complete();
+      _stopping = null;
+      unawaited(_processQueue());
+    }
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _stopEpoch++;
-    _queue.clear();
-    _playerStateSub?.cancel();
-    _playerStateSub = null;
-    _completePlayback();
-    _audioPlayer.dispose();
+    unawaited(stop());
     super.dispose();
   }
 }

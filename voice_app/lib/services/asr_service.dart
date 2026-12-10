@@ -270,25 +270,47 @@ class AsrService {
     void Function(Float32List samples)? onAudioSamples,
   }) async {
     final audioStream = await recorder.startStream(recordConfig);
+    return startPcmStream(audioStream, onPoll, onAudioSamples: onAudioSamples)
+        ._subscription;
+  }
+
+  AsrPcmStream startPcmStream(
+    Stream<Uint8List> audioStream,
+    void Function(VoiceEnginePollResult) onPoll, {
+    void Function(Float32List samples)? onAudioSamples,
+  }) {
     final replyPort = ReceivePort();
+    final inputDone = Completer<void>();
+    final resultsDrained = Completer<void>();
 
     final replySub = replyPort.listen((message) {
       if (message is VoiceEnginePollResult) {
         onPoll(message);
+      } else if (message == _AsrDrainRequest.ack && !resultsDrained.isCompleted) {
+        resultsDrained.complete();
       }
     });
 
     final streamSub = audioStream.listen((data) {
-      if (_workerSendPort == null) return;
-      final samples = convertBytesToFloat32(Uint8List.fromList(data));
+      final samples = convertBytesToFloat32(data);
       onAudioSamples?.call(samples);
-      _workerSendPort!.send(_AsrAudioChunkRequest(
+      _workerSendPort?.send(_AsrAudioChunkRequest(
         replyPort: replyPort.sendPort,
         samples: samples,
       ));
-    });
+    }, onDone: inputDone.complete);
 
-    return _AsrStreamSubscription(streamSub, replyPort, replySub);
+    return AsrPcmStream._(
+      _AsrStreamSubscription(streamSub, replyPort, replySub),
+      inputDone,
+      resultsDrained,
+      () {
+        final worker = _workerSendPort;
+        if (worker == null) return false;
+        worker.send(_AsrDrainRequest(replyPort.sendPort));
+        return true;
+      },
+    );
   }
 
   /// Flushes the VAD tail and returns the final poll result.
@@ -312,6 +334,38 @@ class AsrService {
       finalized: [],
       segments: [],
     );
+  }
+}
+
+class AsrPcmStream {
+  AsrPcmStream._(
+    this._subscription,
+    this._inputDone,
+    this._resultsDrained,
+    this._requestDrain,
+  );
+
+  final _AsrStreamSubscription _subscription;
+  final Completer<void> _inputDone;
+  final Completer<void> _resultsDrained;
+  final bool Function() _requestDrain;
+  Future<void>? _cancellation;
+
+  Future<void> drain() async {
+    await _inputDone.future;
+    try {
+      if (_cancellation == null && _requestDrain()) {
+        await _resultsDrained.future.timeout(const Duration(seconds: 5));
+      }
+    } finally {
+      await cancel();
+    }
+  }
+
+  Future<void> cancel() {
+    if (!_inputDone.isCompleted) _inputDone.complete();
+    if (!_resultsDrained.isCompleted) _resultsDrained.complete();
+    return _cancellation ??= _subscription.cancel();
   }
 }
 
@@ -375,6 +429,12 @@ class _AsrAudioChunkRequest {
 class _AsrResetRequest {
   final SendPort replyPort;
   _AsrResetRequest({required this.replyPort});
+}
+
+class _AsrDrainRequest {
+  static const ack = 'asr_pcm_drained';
+  final SendPort replyPort;
+  _AsrDrainRequest(this.replyPort);
 }
 
 class _AsrFlushRequest {
@@ -451,6 +511,11 @@ Future<void> _asrWorkerEntryInternal(_AsrWorkerInit init) async {
           segments: [],
         ));
       }
+      continue;
+    }
+
+    if (message is _AsrDrainRequest) {
+      message.replyPort.send(_AsrDrainRequest.ack);
       continue;
     }
 
